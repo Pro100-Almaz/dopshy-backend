@@ -362,6 +362,11 @@ class AcademyService:
             "state_label": trial.get("state_label") or "",
             "notes": trial.get("notes") or "",
             "attended": bool(trial.get("attended")),
+            "attendance_state": trial.get("attendance_state") or ("attended" if trial.get("attended") else "pending"),
+            "child_birth_year": trial.get("child_birth_year"),
+            "shift": trial.get("shift"),
+            "school_time": trial.get("school_time"),
+            "created_at": trial.get("created_at"),
             "subscribed": bool(trial.get("subscribed")),
             "user": user,
         }

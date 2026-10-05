@@ -4,6 +4,7 @@ import pytest
 
 from src.api.routes.football import (
     assign_student_to_football_group,
+    AttendanceUpdate,
     create_football_group,
     delete_football_group,
     list_football_groups,
@@ -12,9 +13,10 @@ from src.api.routes.football import (
     set_student_subscribed,
     set_trial_attended,
     set_trial_subscribed,
+    SubscriptionUpdate,
     update_football_group,
 )
-from src.api.routes.football import AttendanceUpdate, SubscriptionUpdate
+from src.models.schemas.academy import TrialListResponse
 from src.services.academy import AcademyService
 
 
@@ -204,6 +206,23 @@ async def test_list_football_trials_filters_unsubscribed_and_adds_group_name() -
     assert trials[0]["assigned_group_name"] == "Football Kids A"
     assert trials[0]["birthdate"] == "2018-02-10"
     assert trials[0]["subscribed"] is False
+
+
+class BotShapeAcademyService(AcademyService):
+    async def _request(self, method: str, path: str, **kwargs: typing.Any) -> tuple[int, typing.Any]:
+        if path == "/api/football/groups":
+            return 200, {"ok": True, "data": {"groups": [{"id": "2-1-18:00", "group_id": 2, "group_name": "Kids A"}]}}
+        trial = {"trial_id": 55, "group_id": 2, "child_name": "Ali", "child_birth_year": 2018, "language": "kz"}
+        return 200, {"ok": True, "data": {"trials": [trial | {"attendance_state": "missed", "notes": None}]}}
+
+
+@pytest.mark.asyncio
+async def test_list_football_trials_normalizes_bot_rows() -> None:
+    response = await list_football_trials(subscribed=None, academy_service=BotShapeAcademyService())
+
+    trial = TrialListResponse.model_validate(response).data.trials[0]
+    assert (trial.id, trial.group_id, trial.assigned_group_name) == ("55", "2", "Kids A")
+    assert (trial.attendance_state, trial.child_birth_year, trial.language, trial.notes) == ("missed", 2018, "kz", "")
 
 
 @pytest.mark.asyncio

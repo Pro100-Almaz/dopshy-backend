@@ -3,6 +3,8 @@ import typing
 import fastapi
 import pydantic
 
+from src.api.dependencies.auth import require_roles_or_manager_api_key
+from src.api.dependencies.service import get_academy_service
 from src.api.routes.academy_type import (
     assign_student_to_group_by_type,
     create_group_by_type,
@@ -14,10 +16,9 @@ from src.api.routes.academy_type import (
     list_trials_by_type,
     update_group_by_type,
 )
-from src.api.dependencies.auth import require_roles_or_manager_api_key
-from src.api.dependencies.service import get_academy_service
 from src.models.db.account import Account
 from src.models.enums.role import Role
+from src.models.schemas.academy import TrialListResponse
 from src.services.academy import AcademyService
 
 router = fastapi.APIRouter(prefix="/boxing", tags=["boxing"])
@@ -138,6 +139,7 @@ async def assign_student_to_boxing_group(
 @router.get(
     path="/trials",
     name="boxing:trials",
+    response_model=TrialListResponse,
     status_code=fastapi.status.HTTP_200_OK,
 )
 async def list_boxing_trials(

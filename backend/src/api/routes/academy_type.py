@@ -86,7 +86,22 @@ async def list_trials_by_type(
 
     raw_trials = payload.get("data", {}).get("trials") if isinstance(payload, dict) else None
     if isinstance(raw_trials, list):
-        return payload
+        # Bot already filtered by `subscribed`; only labels need the groups. Group lookup failure just leaves names empty.
+        groups_status, groups_payload = await academy_service.list_sport_groups(group_type)
+        raw_groups = groups_payload.get("data", {}).get("groups") if isinstance(groups_payload, dict) else None
+        if groups_status >= 400:
+            group_rows: list[dict[str, typing.Any]] = []
+        elif isinstance(raw_groups, list):
+            group_rows = [row for row in raw_groups if isinstance(row, dict)]
+        else:
+            group_rows = academy_service.extract_group_rows(groups_payload, group_type=group_type)
+        groups_by_id = unique_groups_by_id(group_rows)
+        normalized_trials = [
+            academy_service.normalize_trial(trial, groups_by_id=groups_by_id)
+            for trial in raw_trials
+            if isinstance(trial, dict)
+        ]
+        return {"ok": True, "data": {"trials": normalized_trials}}
 
     group_rows = academy_service.extract_group_rows(payload, group_type=group_type)
     groups_by_id = unique_groups_by_id(group_rows)
@@ -157,9 +172,7 @@ async def list_students_by_type(
                 )
 
     students = [
-        student
-        for student in students_by_id.values()
-        if subscribed is None or student["subscribed"] is subscribed
+        student for student in students_by_id.values() if subscribed is None or student["subscribed"] is subscribed
     ]
     return {"ok": True, "data": {"students": students}}
 
