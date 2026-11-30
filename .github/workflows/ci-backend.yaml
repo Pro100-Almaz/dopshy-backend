@@ -48,6 +48,23 @@ jobs:
   test:
     name: 'Test 🔬'
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U test -d test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Enables tests/integration_tests/test_access_pg.py (skipped when unset).
+      TEST_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
     defaults:
       run:
         working-directory: backend/
@@ -62,7 +79,7 @@ jobs:
           pip install poetry
           poetry config virtualenvs.create false
           poetry install --no-root --no-interaction
-      # Unit tests mock the DB and external services; the example env supplies dummy settings.
+      # Unit tests mock the DB; the access integration tests use the postgres service above.
       - name: Prepare environment
         run: cp ../.env.example ../.env
       - name: Test with Pytest-Cov

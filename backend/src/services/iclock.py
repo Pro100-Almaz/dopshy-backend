@@ -58,11 +58,11 @@ class IClockService:
             if event is None:
                 continue
             try:
-                if event.pin not in people:
-                    people[event.pin] = await self.repo.get_person_by_pin(event.pin) if event.pin else None
-                person = people[event.pin]
-                granted = zk.is_granted(protocol, event.event_code)
                 async with self.repo.savepoint():  # a DB error rolls back this line only, not the batch
+                    if event.pin not in people:
+                        people[event.pin] = await self.repo.get_person_by_pin(event.pin) if event.pin else None
+                    person = people[event.pin]
+                    granted = zk.is_granted(protocol, event.event_code)
                     event_id = await self.repo.insert_event(
                         device_id=device.id,
                         person_id=person.id if person else None,
