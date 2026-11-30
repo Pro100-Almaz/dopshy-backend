@@ -3,6 +3,7 @@ import typing
 
 import fastapi
 import httpx
+import loguru
 
 from src.config.manager import settings
 from src.models.db.account import Account
@@ -11,26 +12,38 @@ from src.models.enums.role import Role
 from src.models.schemas.booking import (
     BookingBatchInCreate,
     BookingDetailOut,
+    BookingHoldPaymentIn,
     BookingInCreate,
     BookingInCreateAuthenticated,
     BookingInCreateByManager,
     BookingInUpdate,
     BookingOut,
+    BookingRefundIn,
     BookingStatusUpdate,
     BotBookedSlotOut,
-    PublicBookedSlotOut,
     BotBookingRaw,
+    KaspiCheckIn,
+    PublicBookedSlotOut,
 )
 from src.repository.crud.booking import BookingCRUDRepository
 from src.repository.crud.field import FieldCRUDRepository
 from src.utilities.bot_auth import get_bot_service_headers
 from src.utilities.exceptions.database import EntityDoesNotExist
 
+if typing.TYPE_CHECKING:
+    from src.services.booking_prefill import BookingPrefillService
+
 
 class BookingService:
-    def __init__(self, booking_repo: BookingCRUDRepository, field_repo: FieldCRUDRepository) -> None:
+    def __init__(
+        self,
+        booking_repo: BookingCRUDRepository,
+        field_repo: FieldCRUDRepository,
+        prefill_service: "BookingPrefillService | None" = None,
+    ) -> None:
         self.booking_repo = booking_repo
         self.field_repo = field_repo
+        self.prefill_service = prefill_service
 
     async def _compute_total_price(
         self, field_id: int, start_datetime: datetime.datetime, duration_hours: int
@@ -225,14 +238,27 @@ class BookingService:
     async def create_bookings_batch(
         self, payload: BookingBatchInCreate, current_user: Account | None
     ) -> tuple[int, typing.Any]:
+        is_staff = current_user is not None and current_user.role in _BOOKING_STAFF_ROLE_VALUES
+        if payload.hold_without_payment and (
+            current_user is None or current_user.role not in _HOLD_WITHOUT_PAYMENT_ROLE_VALUES
+        ):
+            raise fastapi.HTTPException(
+                status_code=fastapi.status.HTTP_403_FORBIDDEN,
+                detail="Only admins and super-admins can create 24-hour no-payment holds.",
+            )
         has_discount = payload.discount_id is not None or any(
             "discount_id" in slot.model_fields_set and slot.discount_id is not None for slot in payload.slots
         )
-        if has_discount and (current_user is None or current_user.role not in _BOOKING_STAFF_ROLE_VALUES):
+        if has_discount and not is_staff:
             raise fastapi.HTTPException(
                 status_code=fastapi.status.HTTP_403_FORBIDDEN,
                 detail="Only staff can assign discounts.",
             )
+
+        # The website (anonymous, bot_link prefill, ACCOUNT) must tick the offer checkbox.
+        # Rejected here with the bot's own error shape so the frontend handles one format.
+        if not is_staff and (payload.consent is None or payload.consent.accepted is not True):
+            return fastapi.status.HTTP_400_BAD_REQUEST, dict(_CONSENT_REQUIRED_ERROR)
 
         base_url = settings.BOT_URL
         if not base_url:
@@ -242,9 +268,28 @@ class BookingService:
             )
         url = base_url.rstrip("/") + "/api/manager/bookings/batch"
 
+        # A bad prefill never blocks a booking: anything wrong with it degrades to a normal booking.
+        prefill = None
+        if payload.prefill_token and self.prefill_service is not None:
+            try:
+                prefill = await self.prefill_service.get_valid(payload.prefill_token)
+            except Exception:
+                loguru.logger.exception("Booking prefill lookup failed; continuing without it.")
+            if prefill is None:
+                loguru.logger.info("Booking batch carried an invalid, expired or used prefill token; ignoring it.")
+            else:
+                # Typed values win; the prefill only fills what the user left empty.
+                if not payload.phone and prefill.phone:
+                    payload.phone = prefill.phone
+                if not payload.customer and prefill.customer_name:
+                    payload.customer = prefill.customer_name
+                if payload.lang is None and prefill.lang in _CLIENT_LANGS:
+                    payload.lang = prefill.lang  # type: ignore[assignment]
+
         if current_user is None:
-            payload.source = f"{BookingSource.LANDING.value}:{payload.phone}"
-        elif current_user.role in _BOOKING_STAFF_ROLE_VALUES:
+            source_kind = BookingSource.BOT_LINK if prefill is not None else BookingSource.LANDING
+            payload.source = f"{source_kind.value}:{payload.phone}"
+        elif is_staff:
             payload.source = current_user.email
         else:
             payload.source = f"{BookingSource.ACCOUNT.value}:{current_user.email}"
@@ -253,7 +298,25 @@ class BookingService:
         # which overrides a top-level discount according to the bot contract.
         body = payload.model_dump(mode="json", exclude_unset=True)
         body["source"] = payload.source
+        if payload.lang is not None:
+            body["lang"] = payload.lang  # may come from the prefill, so not in fields_set
         body.pop("updated_by", None)
+        body.pop("prefill_token", None)
+        if payload.hold_without_payment:
+            # Server-owned invariants: callers cannot combine a hold with an
+            # avans, invoice, shorter TTL, or client consent.
+            body["hold_without_payment"] = True
+            body["reserved_until"] = 24 * 60
+            body["prepayment"] = 0
+            body.pop("consent", None)
+            body.pop("kaspi_phone", None)
+        if is_staff:
+            # Staff bookings carry no consent: the bot treats the offer as accepted
+            # (consent channel 'admin'), bills Kaspi at once and only informs the client.
+            body.pop("consent", None)
+            body.pop("channel", None)
+        else:
+            body["channel"] = "site"
         async with httpx.AsyncClient(timeout=10.0) as client:
             try:
                 response = await client.post(
@@ -275,6 +338,64 @@ class BookingService:
                 detail="Bot service returned a non-JSON response.",
             ) from exc
 
+        data = _normalize_entity_ids(data)
+        if prefill is not None and response.is_success and isinstance(data, dict) and data.get("ok") is True:
+            # The booking already exists in the bot, so a failure here must not fail the request.
+            try:
+                await self.prefill_service.mark_consumed(prefill.id, _extract_booking_ids(data))  # type: ignore[union-attr]
+            except Exception:
+                loguru.logger.exception(f"Could not mark booking prefill {prefill.id} consumed.")
+
+        return response.status_code, data
+
+    async def check_kaspi_number(self, payload: KaspiCheckIn, current_user: Account) -> tuple[int, typing.Any]:
+        """Ask the bot (ApiPay ``/clients/check``) whether Kaspi knows this number.
+
+        Staff only: the admin booking form validates the payment number with it
+        before the create button is enabled.
+        """
+        if current_user.role not in _BOOKING_STAFF_ROLE_VALUES:
+            raise fastapi.HTTPException(
+                status_code=fastapi.status.HTTP_403_FORBIDDEN,
+                detail="Only staff can check Kaspi numbers.",
+            )
+        return await self._bot_request("POST", "/api/manager/kaspi/check", {"phone": payload.phone})
+
+    async def request_payment_for_hold(
+        self, booking_id: int, payload: BookingHoldPaymentIn, current_user: Account
+    ) -> tuple[int, typing.Any]:
+        if current_user.role not in _HOLD_WITHOUT_PAYMENT_ROLE_VALUES:
+            raise fastapi.HTTPException(
+                status_code=fastapi.status.HTTP_403_FORBIDDEN,
+                detail="Only admins and super-admins can convert a no-payment hold.",
+            )
+        base_url = settings.BOT_URL
+        if not base_url:
+            raise fastapi.HTTPException(
+                status_code=fastapi.status.HTTP_502_BAD_GATEWAY,
+                detail="BOT_URL is not configured.",
+            )
+        body = payload.model_dump(mode="json", exclude_unset=True)
+        body["source"] = current_user.email
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                response = await client.post(
+                    base_url.rstrip("/") + f"/api/manager/bookings/{booking_id}/request-payment",
+                    headers=get_bot_service_headers(json=True),
+                    json=body,
+                )
+        except httpx.HTTPError as exc:
+            raise fastapi.HTTPException(
+                status_code=fastapi.status.HTTP_502_BAD_GATEWAY,
+                detail="Failed to reach the bot service.",
+            ) from exc
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise fastapi.HTTPException(
+                status_code=fastapi.status.HTTP_502_BAD_GATEWAY,
+                detail="Bot service returned a non-JSON response.",
+            ) from exc
         return response.status_code, _normalize_entity_ids(data)
 
     async def get_my_bookings(self, current_account: Account) -> list[BookingOut]:
@@ -374,6 +495,59 @@ class BookingService:
 
         return response.status_code, _normalize_entity_ids(data)
 
+    async def get_booking_refunds(self, booking_id: int, current_user: Account) -> tuple[int, typing.Any]:
+        """Refund history, refundable amount and the 48h-window flag, from the bot."""
+        self._require_refund_role(current_user)
+        return await self._bot_request("GET", f"/api/manager/bookings/{booking_id}/refunds")
+
+    async def create_booking_refund(
+        self, booking_id: int, payload: BookingRefundIn, current_user: Account
+    ) -> tuple[int, typing.Any]:
+        """Refund through ApiPay. The bot enforces the cap under a row lock and
+        dedupes on `request_key`; its status code and body pass through as-is."""
+        self._require_refund_role(current_user)
+        body = payload.model_dump(mode="json", exclude_none=True)
+        body["source"] = current_user.email
+        return await self._bot_request("POST", f"/api/manager/bookings/{booking_id}/refunds", body)
+
+    @staticmethod
+    def _require_refund_role(current_user: Account | None) -> None:
+        if current_user is None or current_user.role not in _REFUND_ROLE_VALUES:
+            raise fastapi.HTTPException(
+                status_code=fastapi.status.HTTP_403_FORBIDDEN,
+                detail="Only admins, super-admins and arena managers can refund bookings.",
+            )
+
+    async def _bot_request(
+        self, method: str, path: str, body: dict[str, typing.Any] | None = None
+    ) -> tuple[int, typing.Any]:
+        base_url = settings.BOT_URL
+        if not base_url:
+            raise fastapi.HTTPException(
+                status_code=fastapi.status.HTTP_502_BAD_GATEWAY,
+                detail="BOT_URL is not configured.",
+            )
+        url = base_url.rstrip("/") + path
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                if method == "GET":
+                    response = await client.get(url, headers=get_bot_service_headers())
+                else:
+                    response = await client.post(url, headers=get_bot_service_headers(json=True), json=body)
+        except httpx.HTTPError as exc:
+            raise fastapi.HTTPException(
+                status_code=fastapi.status.HTTP_502_BAD_GATEWAY,
+                detail="Failed to reach the bot service.",
+            ) from exc
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise fastapi.HTTPException(
+                status_code=fastapi.status.HTTP_502_BAD_GATEWAY,
+                detail="Bot service returned a non-JSON response.",
+            ) from exc
+        return response.status_code, _normalize_entity_ids(data)
+
     async def change_booking_status(
         self, booking_id: int, payload: BookingStatusUpdate, current_account: Account
     ) -> BookingDetailOut:
@@ -411,8 +585,21 @@ class BookingService:
         return BookingDetailOut.model_validate(updated)
 
 
-# Same states the bot's EXCLUDE constraint uses to reject overlaps (SLOT_TAKEN).
-_SLOT_BLOCKING_STATES = {"awaiting_payment", "confirmed"}
+# Same states the bot's EXCLUDE constraint uses to reject overlaps (SLOT_TAKEN);
+# keep in sync with the bot (``awaiting_consent`` holds the slot while the client is asked for consent).
+_SLOT_BLOCKING_STATES = {
+    BookingStatus.AWAITING_CONSENT.value,
+    BookingStatus.AWAITING_PAYMENT.value,
+    BookingStatus.CONFIRMED.value,
+}
+
+_CLIENT_LANGS = {"ru", "kk"}
+
+_CONSENT_REQUIRED_ERROR: dict[str, typing.Any] = {
+    "ok": False,
+    "code": "CONSENT_REQUIRED",
+    "message": "Для брони необходимо согласиться с офертой.",
+}
 
 _BOOKING_STAFF_ROLE_VALUES = {
     Role.SUPER_ADMIN.value,
@@ -420,6 +607,37 @@ _BOOKING_STAFF_ROLE_VALUES = {
     Role.MANAGER.value,
     Role.ARENA_MANAGER.value,
 }
+
+_REFUND_ROLE_VALUES = {
+    Role.SUPER_ADMIN.value,
+    Role.ADMIN.value,
+    Role.ARENA_MANAGER.value,
+}
+
+_HOLD_WITHOUT_PAYMENT_ROLE_VALUES = {
+    Role.SUPER_ADMIN.value,
+    Role.ADMIN.value,
+}
+
+
+def _extract_booking_ids(data: dict[str, typing.Any]) -> list[int] | None:
+    """Best-effort ids of the bookings the bot created, whatever shape its batch envelope uses."""
+    top = data.get("booking_ids")
+    if isinstance(top, list):
+        ids = [i for i in top if isinstance(i, int) and not isinstance(i, bool)]
+        if ids:
+            return ids
+    inner = data.get("data")
+    if isinstance(inner, dict):
+        inner = inner.get("bookings") or inner.get("ids") or inner.get("booking_ids") or inner.get("results")
+    if not isinstance(inner, list):
+        return None
+    ids = []
+    for item in inner:
+        raw = item.get("id", item.get("booking_id")) if isinstance(item, dict) else item
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            ids.append(raw)
+    return ids or None
 
 
 def _normalize_entity_ids(value: typing.Any) -> typing.Any:
