@@ -175,8 +175,8 @@ async def test_getrequest_formats_and_marks_sent():
 
 
 def test_decode_photo_validation():
-    jpeg = b"\xff\xd8\xff" + b"0" * 10
-    assert decode_photo(base64.b64encode(jpeg).decode()) == jpeg
-    for bad in ("!!!", base64.b64encode(b"PNG").decode(), base64.b64encode(jpeg + b"0" * 210_000).decode()):
+    raw = b"anything"
+    assert decode_photo(base64.b64encode(raw).decode()) == raw
+    for bad in ("!!!", base64.b64encode(b"0" * (10 * 1024 * 1024 + 1)).decode()):
         with pytest.raises(fastapi.HTTPException):
             decode_photo(bad)

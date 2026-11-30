@@ -5,10 +5,11 @@ import pathlib
 import typing
 
 import loguru
+from cryptography.fernet import InvalidToken
 
 from src.models.db.access import AccessDevice, AccessPerson, DeviceCommand
 from src.repository.crud.access import AccessCRUDRepository
-from src.services import zkteco_protocol as zk
+from src.services import photo_crypto, zkteco_protocol as zk
 
 _PARSERS: dict[str, tuple[typing.Callable[[str], zk.ParsedEvent | None], str]] = {
     "rtlog": (zk.parse_rtlog_line, zk.ACCESS_PUSH),
@@ -80,16 +81,19 @@ class IClockService:
         await self.repo.commit()
         return f"OK:{count}" if protocol == zk.TA_PUSH else "OK"
 
-    async def _face_payload(self, device: AccessDevice, command: DeviceCommand) -> str | None:
-        """Full face command built from the photo file at send time; None when the file is gone."""
+    async def _face_payload(self, device: AccessDevice, command: DeviceCommand) -> tuple[str | None, str]:
+        """(full face command built from the decrypted photo at send time, error). Payload None on error."""
         person = await self.repo.get_person(command.person_id) if command.person_id is not None else None
         if person is None or not person.face_photo_url:
-            return None
+            return None, "photo file missing"
         try:
-            data = await asyncio.to_thread(pathlib.Path(person.face_photo_url).read_bytes)
-        except OSError:
-            return None
-        return zk.face_upsert_command(device.protocol, pin=person.pin, photo_b64=base64.b64encode(data).decode())[1]
+            data = await asyncio.to_thread(photo_crypto.read_decrypted, pathlib.Path(person.face_photo_url))
+        except photo_crypto.PhotoKeyMissing:
+            return None, "photo key not configured"
+        except (OSError, InvalidToken):
+            return None, "photo file missing"
+        b64 = base64.b64encode(data).decode()
+        return zk.face_upsert_command(device.protocol, pin=person.pin, photo_b64=b64)[1], ""
 
     async def getrequest(self, device: AccessDevice) -> str:
         pending = await self.repo.pending_commands(device.id, now())
@@ -98,9 +102,9 @@ class IClockService:
         for command in zk.pick_batch(pending):
             payload: str | None = command.payload
             if command.kind in zk.FACE_KINDS:
-                payload = await self._face_payload(device, command)
+                payload, error = await self._face_payload(device, command)
                 if payload is None:
-                    await self.repo.fail_command(command.id, device.id, command.person_id, "photo file missing")
+                    await self.repo.fail_command(command.id, device.id, command.person_id, error)
                     continue
             lines.append(f"C:{command.id}:{payload}")
             sent.append(command.id)

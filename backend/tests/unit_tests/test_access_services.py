@@ -9,6 +9,8 @@ import httpx
 import loguru
 import pytest
 import sqlalchemy
+from cryptography.fernet import Fernet
+from PIL import Image
 from sqlalchemy.dialects import postgresql
 
 from src.api.dependencies.auth import get_current_user
@@ -30,11 +32,12 @@ from src.models.schemas.access import DeviceIn, DeviceUpdate, PersonIn, PersonUp
 from src.repository.base import Base  # noqa: F401  (registers every model on the metadata)
 from src.repository.crud.access import AccessCRUDRepository
 from src.repository.table import Base as TableBase
-from src.services import access as access_service_module, zkteco_protocol as zk
+from src.services import access as access_service_module, photo_crypto, zkteco_protocol as zk
 from src.services.access import AccessService
 from src.services.iclock import IClockService
 
 UTC = datetime.timezone.utc
+real_process_photo = access_service_module.process_photo
 JPEG = b"\xff\xd8\xff" + b"0" * 32
 B64_MARKER = base64.b64encode(JPEG).decode()
 
@@ -226,6 +229,19 @@ def iclock(repo: FakeRepo) -> IClockService:
     return IClockService(repo)  # type: ignore[arg-type]
 
 
+@pytest.fixture(autouse=True)
+def photo_key(monkeypatch: pytest.MonkeyPatch) -> str:
+    key = Fernet.generate_key().decode()
+    monkeypatch.setattr(photo_crypto.settings, "ACCESS_PHOTO_KEY", key)
+    return key
+
+
+@pytest.fixture(autouse=True)
+def stub_process_photo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Most tests use fake JPEG bytes; the real Pillow pipeline is tested via real_process_photo."""
+    monkeypatch.setattr(access_service_module, "process_photo", lambda data: data)
+
+
 @pytest.fixture
 def photo_dir(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Path:
     monkeypatch.setattr(access_service_module, "PHOTO_DIR", tmp_path)
@@ -355,7 +371,7 @@ async def test_getrequest_sends_at_most_ten_commands(repo, iclock):
 
 
 async def test_getrequest_sends_at_most_two_face_commands(repo, iclock, photo_dir):
-    (photo_dir / "p.jpg").write_bytes(JPEG)
+    photo_crypto.write_encrypted(photo_dir / "p.jpg", JPEG)
     repo.persons.append(make_person(face_photo_url=str(photo_dir / "p.jpg")))
     for _ in range(4):
         await repo.enqueue(1, 1, "face_upsert", "x")
@@ -490,14 +506,14 @@ async def test_create_person_enqueues_on_every_active_device(repo, access):
 async def test_create_person_orders_user_then_authorize_then_face_on_access_push(repo, access, photo_dir):
     repo.devices.append(make_device(1))
     person = make_person(face_photo_url=str(photo_dir / "p.jpg"))
-    (photo_dir / "p.jpg").write_bytes(JPEG)
+    photo_crypto.write_encrypted(photo_dir / "p.jpg", JPEG)
     await access._enqueue_upsert(person, [repo.devices[0]])
     assert kinds(repo, 1) == ["user_upsert", "userauthorize_upsert", "face_upsert"]
 
 
 async def test_ta_push_upsert_has_no_userauthorize(repo, access, photo_dir):
     device = make_device(1, protocol=zk.TA_PUSH)
-    (photo_dir / "p.jpg").write_bytes(JPEG)
+    photo_crypto.write_encrypted(photo_dir / "p.jpg", JPEG)
     await access._enqueue_upsert(make_person(face_photo_url=str(photo_dir / "p.jpg")), [device])
     assert kinds(repo, 1) == ["user_upsert", "face_upsert"]
 
@@ -508,7 +524,7 @@ async def test_upsert_without_photo_marks_face_as_synced(repo, access):
 
 
 async def test_upsert_with_photo_marks_face_as_unsynced(repo, access, photo_dir):
-    (photo_dir / "p.jpg").write_bytes(JPEG)
+    photo_crypto.write_encrypted(photo_dir / "p.jpg", JPEG)
     await access._enqueue_upsert(make_person(face_photo_url=str(photo_dir / "p.jpg")), [make_device(1)])
     assert repo.resets == [(1, 1, False)]
 
@@ -559,7 +575,7 @@ async def test_revoke_sets_status_and_is_idempotent(repo, access):
 
 async def test_revoke_removes_stored_photo(repo, access, photo_dir):
     path = photo_dir / "p.jpg"
-    path.write_bytes(JPEG)
+    photo_crypto.write_encrypted(path, JPEG)
     repo.persons.append(make_person(face_photo_url=str(path)))
     await access.revoke_person(1)
     assert not path.exists() and repo.persons[0].face_photo_url is None
@@ -751,24 +767,82 @@ def _b64(raw: bytes) -> str:
     return base64.b64encode(raw).decode()
 
 
-async def test_photo_rejects_non_jpeg(repo, access, photo_dir):
+async def test_photo_rejects_non_image(repo, access, photo_dir, monkeypatch):
+    monkeypatch.setattr(access_service_module, "process_photo", real_process_photo)
     repo.persons.append(make_person(consent_at=utc_now()))
     with pytest.raises(fastapi.HTTPException) as exc:
-        await access.set_photo(1, _b64(b"\x89PNG\r\n" + b"0" * 20))
+        await access.set_photo(1, _b64(b"this is not an image"))
     assert exc.value.status_code == 400
 
 
-async def test_photo_rejects_over_200kb(repo, access, photo_dir):
+async def test_photo_rejects_over_10mb_upload(repo, access, photo_dir):
     repo.persons.append(make_person(consent_at=utc_now()))
     with pytest.raises(fastapi.HTTPException) as exc:
-        await access.set_photo(1, _b64(JPEG + b"0" * 200 * 1024))
+        await access.set_photo(1, _b64(b"0" * (10 * 1024 * 1024 + 1)))
     assert exc.value.status_code == 400
 
 
-async def test_photo_accepts_exactly_200kb(repo, access, photo_dir):
+def _noisy_jpeg(width: int, height: int, orientation: int | None = None) -> bytes:
+    import io
+    import os
+
+    image = Image.frombytes("RGB", (width, height), os.urandom(width * height * 3))
+    out = io.BytesIO()
+    exif = Image.Exif()
+    if orientation:
+        exif[0x0112] = orientation
+    image.save(out, format="JPEG", quality=95, exif=exif)
+    return out.getvalue()
+
+
+def test_process_photo_downscales_and_fits_200kb():
+    import io
+
+    result = real_process_photo(_noisy_jpeg(2000, 1500))
+    with Image.open(io.BytesIO(result)) as img:
+        assert img.format == "JPEG" and max(img.size) <= 640 and img.mode == "RGB"
+    assert len(result) <= 200 * 1024
+
+
+def test_process_photo_applies_exif_orientation():
+    import io
+
+    result = real_process_photo(_noisy_jpeg(200, 100, orientation=6))  # rotate 90 deg: landscape -> portrait
+    with Image.open(io.BytesIO(result)) as img:
+        assert img.size[0] < img.size[1]
+
+
+def test_process_photo_accepts_png():
+    import io
+
+    buf = io.BytesIO()
+    Image.new("RGBA", (50, 50), (255, 0, 0, 128)).save(buf, format="PNG")
+    assert real_process_photo(buf.getvalue()).startswith(b"\xff\xd8\xff")
+
+
+async def test_photo_upload_without_key_is_503_and_writes_nothing(repo, access, photo_dir, monkeypatch):
+    monkeypatch.setattr(photo_crypto.settings, "ACCESS_PHOTO_KEY", "")
     repo.persons.append(make_person(consent_at=utc_now()))
-    out = await access.set_photo(1, _b64(JPEG + b"0" * (200 * 1024 - len(JPEG))))
-    assert out.has_photo
+    with pytest.raises(fastapi.HTTPException) as exc:
+        await access.set_photo(1, _b64(JPEG))
+    assert exc.value.status_code == 503 and list(photo_dir.iterdir()) == []
+
+
+async def test_stored_photo_is_encrypted_at_rest(repo, access, photo_dir):
+    repo.persons.append(make_person(consent_at=utc_now()))
+    await access.set_photo(1, _b64(JPEG))
+    stored = pathlib.Path(repo.persons[0].face_photo_url)
+    assert stored.name == "100245.jpg.enc" and JPEG not in stored.read_bytes()
+    assert photo_crypto.read_decrypted(stored) == JPEG
+
+
+async def test_getrequest_without_key_fails_face_command(repo, iclock, photo_dir, monkeypatch):
+    photo_crypto.write_encrypted(photo_dir / "p.jpg", JPEG)
+    repo.persons.append(make_person(face_photo_url=str(photo_dir / "p.jpg")))
+    cmd = await repo.enqueue(1, 1, "face_upsert", "placeholder")
+    monkeypatch.setattr(photo_crypto.settings, "ACCESS_PHOTO_KEY", "")
+    assert await iclock.getrequest(make_device()) == "OK"
+    assert cmd.status == "failed" and (1, 1, {"last_error": "photo key not configured"}) in repo.sync_flags
 
 
 async def test_photo_rejects_missing_consent(repo, access, photo_dir):
@@ -830,7 +904,8 @@ async def test_photo_base64_never_reaches_logger_on_delivery(repo, access, icloc
     assert not any(B64_MARKER in line for line in log_lines)  # ... but never logged
 
 
-async def test_photo_base64_never_reaches_logger_on_rejection(repo, access, photo_dir, log_lines):
+async def test_photo_base64_never_reaches_logger_on_rejection(repo, access, photo_dir, log_lines, monkeypatch):
+    monkeypatch.setattr(access_service_module, "process_photo", real_process_photo)
     repo.persons.append(make_person(consent_at=utc_now()))
     bad = _b64(b"\x89PNG" + b"1" * 40)
     with pytest.raises(fastapi.HTTPException):
@@ -1207,7 +1282,7 @@ async def test_manager_can_read_devices_and_admin_can_too():
 
 
 async def test_face_command_is_queued_without_photo_content(repo, access, photo_dir):
-    (photo_dir / "p.jpg").write_bytes(JPEG)
+    photo_crypto.write_encrypted(photo_dir / "p.jpg", JPEG)
     repo.devices.append(make_device(1))
     person = make_person(face_photo_url=str(photo_dir / "p.jpg"))
     await access._enqueue_upsert(person, repo.devices)
@@ -1216,7 +1291,7 @@ async def test_face_command_is_queued_without_photo_content(repo, access, photo_
 
 
 async def test_getrequest_builds_face_payload_from_file_at_send_time(repo, iclock, photo_dir):
-    (photo_dir / "p.jpg").write_bytes(JPEG)
+    photo_crypto.write_encrypted(photo_dir / "p.jpg", JPEG)
     repo.persons.append(make_person(face_photo_url=str(photo_dir / "p.jpg")))
     await repo.enqueue(1, 1, "face_upsert", "placeholder")
     out = await iclock.getrequest(make_device())
@@ -1240,7 +1315,7 @@ async def test_revoke_cancels_pending_face_commands(repo, access, photo_dir):
 
 async def test_photo_unlinked_only_after_commit(repo, access, photo_dir):
     path = photo_dir / "p.jpg"
-    path.write_bytes(JPEG)
+    photo_crypto.write_encrypted(path, JPEG)
     repo.persons.append(make_person(face_photo_url=str(path)))
 
     async def failing_commit():
@@ -1262,7 +1337,7 @@ async def test_missing_photo_file_never_marks_face_synced(repo, access, photo_di
 
 
 async def test_reconcile_skips_face_the_device_rejected(repo, access, photo_dir):
-    (photo_dir / "p.jpg").write_bytes(JPEG)
+    photo_crypto.write_encrypted(photo_dir / "p.jpg", JPEG)
     repo.devices.append(make_device(1))
     repo.persons.append(make_person(face_photo_url=str(photo_dir / "p.jpg")))
     repo.unsynced, repo.rejected = [(1, 1)], {(1, 1)}
@@ -1271,7 +1346,7 @@ async def test_reconcile_skips_face_the_device_rejected(repo, access, photo_dir)
 
 
 async def test_metadata_update_does_not_requeue_face_or_reset_face_flag(repo, access, photo_dir):
-    (photo_dir / "p.jpg").write_bytes(JPEG)
+    photo_crypto.write_encrypted(photo_dir / "p.jpg", JPEG)
     repo.devices.append(make_device(1))
     repo.persons.append(make_person(face_photo_url=str(photo_dir / "p.jpg")))
     await access.update_person(1, PersonUpdate(name="New"))

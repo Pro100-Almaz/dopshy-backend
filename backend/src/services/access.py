@@ -2,12 +2,14 @@ import asyncio
 import base64
 import binascii
 import datetime
+import io
 import pathlib
 import secrets
 
 import fastapi
 import loguru
 import sqlalchemy.exc
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from src.models.db.access import AccessDevice, AccessPerson
 from src.models.schemas.access import (
@@ -26,10 +28,14 @@ from src.models.schemas.access import (
 )
 from src.repository.crud.access import AccessCRUDRepository, PinRangeExhausted
 from src.repository.database import async_db
-from src.services import zkteco_protocol as zk
+from src.services import photo_crypto, zkteco_protocol as zk
 
 PHOTO_DIR = pathlib.Path(__file__).resolve().parent.parent.parent / "access_photos"  # not under /media: biometric
 MAX_PHOTO_BYTES = 200 * 1024  # verify against protocol doc
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # decoded upload cap; the stored photo is resized below MAX_PHOTO_BYTES
+MAX_PIXELS = 50_000_000
+MAX_SIDE = 640
+JPEG_QUALITIES = (85, 75, 65, 55, 45, 35)
 ONLINE_WINDOW = datetime.timedelta(minutes=2)
 _MAINTENANCE_INTERVAL_SECONDS = 300
 _RECONCILE_HOUR = 3  # Asia/Almaty
@@ -54,16 +60,34 @@ def _conflict(detail: str) -> fastapi.HTTPException:
 
 
 def decode_photo(photo_base64: str) -> bytes:
-    """JPEG, <= 200KB. # ponytail: no resize/re-encode (Pillow is not a declared dependency); add if photos get rejected."""
+    """Base64 -> raw bytes, capped at MAX_UPLOAD_BYTES decoded."""
+    if len(photo_base64) > MAX_UPLOAD_BYTES * 4 // 3 + 8:
+        raise _bad_request("Photo is too large.")
     try:
         data = base64.b64decode(photo_base64, validate=True)
     except (binascii.Error, ValueError):
         raise _bad_request("photo_base64 is not valid base64.")
-    if not data.startswith(b"\xff\xd8\xff"):
-        raise _bad_request("Photo must be a JPEG.")
-    if len(data) > MAX_PHOTO_BYTES:
-        raise _bad_request(f"Photo must be at most {MAX_PHOTO_BYTES // 1024} KB.")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise _bad_request("Photo is too large.")
     return data
+
+
+def process_photo(data: bytes) -> bytes:
+    """Any image -> upright RGB JPEG, longest side <= 640px, <= 200 KB (quality lowered stepwise). Blocking."""
+    try:
+        with Image.open(io.BytesIO(data)) as source:
+            if source.width * source.height > MAX_PIXELS:
+                raise _bad_request("Image dimensions are too large.")
+            image = ImageOps.exif_transpose(source).convert("RGB")
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        raise _bad_request("File is not a valid image.")
+    image.thumbnail((MAX_SIDE, MAX_SIDE))
+    for quality in JPEG_QUALITIES:
+        out = io.BytesIO()
+        image.save(out, format="JPEG", quality=quality)
+        if out.tell() <= MAX_PHOTO_BYTES:
+            return out.getvalue()
+    raise _bad_request(f"Could not compress the photo below {MAX_PHOTO_BYTES // 1024} KB.")
 
 
 class AccessService:
@@ -219,15 +243,22 @@ class AccessService:
         return await self._person_out(person)
 
     async def set_photo(self, person_id: int, photo_base64: str) -> PersonOut:
+        try:
+            photo_crypto.require_key()
+        except photo_crypto.PhotoKeyMissing:
+            raise fastapi.HTTPException(
+                status_code=fastapi.status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Photo storage is not configured: set ACCESS_PHOTO_KEY.",
+            )
         person = await self._get_person(person_id)
         if person.status != "active":
             raise _conflict("Person is not active.")
         if person.consent_at is None:
             raise _bad_request("Biometric consent (consent_at) is required before uploading a photo.")
-        data = decode_photo(photo_base64)
+        jpeg = await asyncio.to_thread(lambda: process_photo(decode_photo(photo_base64)))
         PHOTO_DIR.mkdir(exist_ok=True)
-        path = PHOTO_DIR / f"{person.pin}.jpg"
-        await asyncio.to_thread(path.write_bytes, data)
+        path = PHOTO_DIR / f"{person.pin}.jpg.enc"
+        await asyncio.to_thread(photo_crypto.write_encrypted, path, jpeg)
         person.face_photo_url = str(path)
         await self.repo.cancel_pending_faces(person.id)  # superseded by the new upload
         await self._enqueue_upsert(person, await self.repo.list_devices(active_only=True))
