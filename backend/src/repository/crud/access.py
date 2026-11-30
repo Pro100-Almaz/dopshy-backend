@@ -35,6 +35,10 @@ class AccessCRUDRepository(BaseCRUDRepository):
     def savepoint(self) -> typing.Any:
         return self.async_session.begin_nested()
 
+    async def try_advisory_xact_lock(self, key: int) -> bool:
+        """Transaction-scoped Postgres advisory lock; released on commit/rollback. False if another worker holds it."""
+        return bool(await self.async_session.scalar(sqlalchemy.select(sqlalchemy.func.pg_try_advisory_xact_lock(key))))
+
     async def rollback(self) -> None:
         await self.async_session.rollback()
 

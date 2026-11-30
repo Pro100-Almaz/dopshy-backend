@@ -41,6 +41,8 @@ ONLINE_WINDOW = datetime.timedelta(minutes=2)
 _MAINTENANCE_INTERVAL_SECONDS = 300
 _RECONCILE_HOUR = 3  # Asia/Almaty
 _PIN_ATTEMPTS = 3
+_EXPIRE_LOCK_KEY = 0x5A4B0001  # advisory-lock keys: one per background job, fixed forever
+_RECONCILE_LOCK_KEY = 0x5A4B0002
 _CARD_MIN, _CARD_MAX = 1_000_000_000, 4_294_967_295  # 32-bit card number; verify against protocol doc
 
 
@@ -286,6 +288,9 @@ class AccessService:
     # ---- background jobs
     async def expire_persons(self) -> int:
         """Expired validity -> status expired + delete from all devices (the device also enforces EndTime)."""
+        if not await self.repo.try_advisory_xact_lock(_EXPIRE_LOCK_KEY):
+            loguru.logger.info("Access expiry skipped: another worker holds the lock.")
+            return 0
         expired = await self.repo.expired_persons(_now())
         photos = [await self._remove(person, "expired") for person in expired]
         await self.repo.commit()
@@ -299,6 +304,9 @@ class AccessService:
 
         A face the device refused (Return < 0) is not retried until a new photo is uploaded; only the user part is.
         """
+        if not await self.repo.try_advisory_xact_lock(_RECONCILE_LOCK_KEY):
+            loguru.logger.info("Access reconcile skipped: another worker holds the lock.")
+            return 0
         count = 0
         for device_id, person_id in await self.repo.unsynced_pairs():
             device, person = await self.repo.get_device(device_id), await self.repo.get_person(person_id)

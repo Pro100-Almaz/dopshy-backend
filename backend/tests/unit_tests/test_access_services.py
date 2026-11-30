@@ -64,6 +64,8 @@ class FakeRepo:
         self.next_pin_calls: list[bool] = []
         self.unsynced: list[tuple[int, int]] = []
         self.rollbacks = 0
+        self.lock_free = True
+        self.lock_keys: list[int] = []
         self.rejected_rows: list[tuple] = []
         self.rejected: set[tuple[int, int]] = set()
 
@@ -175,6 +177,10 @@ class FakeRepo:
 
     async def get_presence(self, person_id):
         return self.presence.get(person_id)
+
+    async def try_advisory_xact_lock(self, key):
+        self.lock_keys.append(key)
+        return self.lock_free
 
     async def add_rejected(self, device_id, table_name, raw, error):
         self.rejected_rows.append((device_id, table_name, raw, error))
@@ -1464,3 +1470,19 @@ async def test_db_error_line_is_dead_lettered(repo):
 async def test_rejected_events_route_is_admin_only():
     async with _client_for("manager") as client:
         assert (await client.get("/api/access/rejected-events")).status_code == 403
+
+
+async def test_expiry_and_reconcile_skip_when_advisory_lock_is_held(repo, access):
+    repo.devices.append(make_device(1))
+    repo.persons.append(make_person(valid_to=utc_now() - datetime.timedelta(days=1)))
+    repo.unsynced = [(1, 1)]
+    repo.lock_free = False
+    assert await access.expire_persons() == 0 and await access.reconcile() == 0
+    assert repo.persons[0].status == "active" and repo.commands == []
+    assert len(set(repo.lock_keys)) == 2  # distinct key per job
+
+
+async def test_expiry_runs_when_lock_acquired(repo, access):
+    repo.devices.append(make_device(1))
+    repo.persons.append(make_person(valid_to=utc_now() - datetime.timedelta(days=1)))
+    assert await access.expire_persons() == 1
