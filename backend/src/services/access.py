@@ -34,6 +34,7 @@ ONLINE_WINDOW = datetime.timedelta(minutes=2)
 _MAINTENANCE_INTERVAL_SECONDS = 300
 _RECONCILE_HOUR = 3  # Asia/Almaty
 _PIN_ATTEMPTS = 3
+_CARD_MIN, _CARD_MAX = 1_000_000_000, 4_294_967_295  # 32-bit card number; verify against protocol doc
 
 
 def _now() -> datetime.datetime:
@@ -190,7 +191,7 @@ class AccessService:
             card_no = None
             if guest:  # QR content == card number; random so it cannot be guessed
                 while card_no is None or await self.repo.card_exists(card_no):
-                    card_no = 1_000_000_000 + secrets.randbelow(9_000_000_000)
+                    card_no = secrets.randbelow(_CARD_MAX - _CARD_MIN + 1) + _CARD_MIN
             person = AccessPerson(pin=pin, card_no=card_no, **values)
             try:
                 async with self.repo.savepoint():

@@ -1326,5 +1326,37 @@ async def test_pin_range_exhausted_is_409(repo, access):
 
 async def test_get_device_dependency_does_not_commit(repo):
     repo.devices.append(make_device(1))
-    device = await iclock_routes.get_device(SN="SN1", access_repo=repo)
+    device = await iclock_routes.get_device(_request(), SN="SN1", access_repo=repo)
     assert device.last_seen_at is not None and repo.commits == 0
+
+
+def _request(headers: dict[str, str] | None = None, host: str = "10.0.0.5"):
+    return types.SimpleNamespace(headers=headers or {}, client=types.SimpleNamespace(host=host))
+
+
+def test_client_ip_prefers_real_ip_then_forwarded_then_peer():
+    assert iclock_routes.client_ip(_request({"X-Real-IP": "1.1.1.1", "X-Forwarded-For": "2.2.2.2"})) == "1.1.1.1"
+    assert iclock_routes.client_ip(_request({"X-Forwarded-For": "2.2.2.2, 3.3.3.3"})) == "2.2.2.2"
+    assert iclock_routes.client_ip(_request()) == "10.0.0.5"
+
+
+def test_ip_allowlist_rules():
+    assert zk.ip_allowed("9.9.9.9", "")  # empty = allow all
+    assert zk.ip_allowed("203.0.113.7", "203.0.113.7, 198.51.100.0/24")
+    assert zk.ip_allowed("198.51.100.200", "203.0.113.7,198.51.100.0/24")
+    assert not zk.ip_allowed("8.8.8.8", "203.0.113.7,198.51.100.0/24")
+    assert not zk.ip_allowed("garbage", "203.0.113.7") and not zk.ip_allowed(None, "203.0.113.7")
+
+
+async def test_get_device_rejects_ip_outside_allowlist_before_sn_lookup(repo, monkeypatch):
+    monkeypatch.setattr(iclock_routes.settings, "ICLOCK_ALLOWED_IPS", "203.0.113.7")
+    repo.devices.append(make_device(1))
+    with pytest.raises(fastapi.HTTPException) as exc:
+        await iclock_routes.get_device(_request(host="8.8.8.8"), SN="SN1", access_repo=repo)
+    assert exc.value.status_code == 403 and repo.devices[0].last_seen_at is None
+
+
+async def test_guest_card_no_within_32_bit_range(repo, access):
+    for _ in range(20):
+        out = await access.create_person(PersonIn(person_type="guest", name="G"))
+        assert 1_000_000_000 <= out.card_no <= 4_294_967_295

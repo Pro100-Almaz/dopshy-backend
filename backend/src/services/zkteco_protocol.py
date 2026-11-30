@@ -2,6 +2,8 @@
 
 import dataclasses
 import datetime
+import functools
+import ipaddress
 import secrets
 import urllib.parse
 
@@ -184,3 +186,21 @@ def pick_batch(commands: list[DeviceCommand]) -> list[DeviceCommand]:
             faces += 1
         batch.append(cmd)
     return batch
+
+
+@functools.cache
+def parse_allowlist(raw: str) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    """Comma-separated IPs/CIDRs -> networks. Raises ValueError on a bad entry."""
+    return tuple(ipaddress.ip_network(part.strip(), strict=False) for part in raw.split(",") if part.strip())
+
+
+def ip_allowed(ip: str | None, raw_allowlist: str) -> bool:
+    """Empty allowlist allows everyone."""
+    networks = parse_allowlist(raw_allowlist)
+    if not networks:
+        return True
+    try:
+        address = ipaddress.ip_address((ip or "").strip())
+    except ValueError:
+        return False
+    return any(address in network for network in networks)

@@ -70,6 +70,12 @@ class BackendBaseSettings(BaseSettings):
     # APIPAY_WEBHOOK_SECRET belong to the bot service, which creates the invoices
     # and verifies the webhook signature itself. See https://apipay.kz/for-ai.
 
+    # Face-ID terminals (/iclock/*): comma-separated IPs/CIDRs allowed to call the PUSH endpoints.
+    # Empty = allow all (a WARNING is logged at startup).
+    ICLOCK_ALLOWED_IPS: str = decouple.config("ICLOCK_ALLOWED_IPS", cast=str, default="")  # type: ignore
+    # Fernet key that encrypts stored face photos; photo upload is refused (503) while unset.
+    ACCESS_PHOTO_KEY: str = decouple.config("ACCESS_PHOTO_KEY", cast=str, default="")  # type: ignore
+
     IS_ALLOWED_CREDENTIALS: bool = decouple.config("IS_ALLOWED_CREDENTIALS", cast=bool)  # type: ignore
     ALLOWED_ORIGINS: list[str] = [
         "http://localhost:3000",  # React default port
