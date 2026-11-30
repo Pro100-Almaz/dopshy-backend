@@ -23,7 +23,9 @@ def require_key() -> None:
 
 
 def write_encrypted(path: pathlib.Path, data: bytes) -> None:
-    path.write_bytes(_fernet().encrypt(data))
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(_fernet().encrypt(data))
+    tmp.replace(path)  # atomic: a crash never leaves a truncated photo
 
 
 def read_decrypted(path: pathlib.Path) -> bytes:

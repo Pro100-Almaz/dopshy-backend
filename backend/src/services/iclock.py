@@ -94,7 +94,9 @@ class IClockService:
             data = await asyncio.to_thread(photo_crypto.read_decrypted, pathlib.Path(person.face_photo_url))
         except photo_crypto.PhotoKeyMissing:
             return None, "photo key not configured"
-        except (OSError, InvalidToken):
+        except InvalidToken:
+            return None, "photo cannot be decrypted (wrong or rotated ACCESS_PHOTO_KEY)"
+        except OSError:
             return None, "photo file missing"
         b64 = base64.b64encode(data).decode()
         return zk.face_upsert_command(device.protocol, pin=person.pin, photo_b64=b64)[1], ""

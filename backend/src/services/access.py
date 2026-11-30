@@ -34,7 +34,7 @@ from src.services import photo_crypto, zkteco_protocol as zk
 PHOTO_DIR = pathlib.Path(__file__).resolve().parent.parent.parent / "access_photos"  # not under /media: biometric
 MAX_PHOTO_BYTES = 200 * 1024  # verify against protocol doc
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # decoded upload cap; the stored photo is resized below MAX_PHOTO_BYTES
-MAX_PIXELS = 50_000_000
+MAX_PIXELS = 16_000_000  # ~48 MB decoded RGB; caps memory per upload
 MAX_SIDE = 640
 JPEG_QUALITIES = (85, 75, 65, 55, 45, 35)
 ONLINE_WINDOW = datetime.timedelta(minutes=2)
@@ -78,7 +78,7 @@ def decode_photo(photo_base64: str) -> bytes:
 def process_photo(data: bytes) -> bytes:
     """Any image -> upright RGB JPEG, longest side <= 640px, <= 200 KB (quality lowered stepwise). Blocking."""
     try:
-        with Image.open(io.BytesIO(data)) as source:
+        with Image.open(io.BytesIO(data), formats=["JPEG", "PNG", "WEBP"]) as source:
             if source.width * source.height > MAX_PIXELS:
                 raise _bad_request("Image dimensions are too large.")
             image = ImageOps.exif_transpose(source).convert("RGB")
