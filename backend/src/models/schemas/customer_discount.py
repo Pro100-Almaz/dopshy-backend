@@ -62,7 +62,7 @@ class ManagerBookingInCreate(pydantic.BaseModel):
     phone: str | None = pydantic.Field(default=None, min_length=1)
     price_total: decimal.Decimal = pydantic.Field(ge=0)
     discount_id: int | str | None = None
-    prepayment: decimal.Decimal = pydantic.Field(default=0, ge=0)
+    prepayment: decimal.Decimal = pydantic.Field(default=decimal.Decimal(0), ge=0)
     notes: str | None = None
 
     @pydantic.field_validator("phone", mode="before")

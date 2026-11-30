@@ -101,9 +101,7 @@ class FakeAvailability:
 
 
 def _busy(start: int, end: int, day: str) -> PublicBookedSlotOut:
-    return PublicBookedSlotOut(
-        field=1, date=day, time_start=datetime.time(start), time_end=datetime.time(end)
-    )
+    return PublicBookedSlotOut(field=1, date=day, time_start=datetime.time(start), time_end=datetime.time(end))
 
 
 # 1. create
@@ -162,9 +160,7 @@ def test_phone_is_normalized() -> None:
 
 
 def test_blank_strings_are_treated_as_null() -> None:
-    payload = PrefillCreateIn.model_validate(
-        {"phone": "77011234567", **{k: "" for k in _payload() if k != "phone"}}
-    )
+    payload = PrefillCreateIn.model_validate({"phone": "77011234567", **{k: "" for k in _payload() if k != "phone"}})
     assert payload.model_dump(exclude={"phone"}) == dict.fromkeys(_payload().keys() - {"phone"})
 
 
@@ -293,16 +289,22 @@ async def test_no_slot_means_no_availability_check(service) -> None:
 # 12. routing
 
 
-def test_prefill_route_is_not_captured_by_booking_id_route(backend_test_app) -> None:
-    from starlette.routing import Match
+async def test_prefill_route_is_not_captured_by_booking_id_route(backend_test_app) -> None:
+    from src.api.dependencies.service import get_booking_prefill_service, get_booking_service
 
-    scope = {"type": "http", "method": "GET", "path": "/api/bookings/prefill/x", "root_path": "", "headers": []}
-    for route in backend_test_app.routes:
-        match, _ = route.matches(scope)
-        if match == Match.FULL:
-            assert route.name == "prefill:resolve"
-            return
-    raise AssertionError("no route matched")
+    resolved: list[str] = []
+
+    class SpyPrefillService:
+        async def resolve(self, token: str, booking_service: object) -> None:
+            resolved.append(token)
+            raise fastapi.HTTPException(status_code=418)
+
+    backend_test_app.dependency_overrides[get_booking_prefill_service] = SpyPrefillService
+    backend_test_app.dependency_overrides[get_booking_service] = lambda: None
+    transport = httpx.ASGITransport(app=backend_test_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/api/bookings/prefill/x")
+    assert resolved == ["x"] and response.status_code == 418
 
 
 # 7-11. batch

@@ -1,7 +1,6 @@
 alembic
 asgi_lifespan
 argon2_cffi
-asyncio
 asyncpg
 bcrypt>=3.0,<4.0
 black
@@ -14,7 +13,6 @@ isort
 loguru
 mypy
 passlib
-pathlib
 pre-commit
 python-dotenv
 python-decouple

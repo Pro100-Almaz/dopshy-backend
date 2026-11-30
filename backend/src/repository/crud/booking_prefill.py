@@ -2,6 +2,7 @@ import datetime
 import typing
 
 import sqlalchemy
+from sqlalchemy.engine import CursorResult
 
 from src.models.db.booking_prefill import BookingPrefill
 from src.repository.crud.base import BaseCRUDRepository
@@ -37,7 +38,7 @@ class BookingPrefillCRUDRepository(BaseCRUDRepository):
             .values(consumed_at=now, bot_booking_ids=booking_ids)
         )
         await self.async_session.commit()
-        return result.rowcount > 0
+        return typing.cast(CursorResult[typing.Any], result).rowcount > 0
 
     async def cleanup(self, now: datetime.datetime, retention: datetime.timedelta) -> tuple[int, int]:
         """Delete unused prefills `retention` after expiry; scrub PII of consumed ones, keeping the row."""
@@ -61,4 +62,7 @@ class BookingPrefillCRUDRepository(BaseCRUDRepository):
             .values(phone=None, customer_name=None, conversation_id=None)
         )
         await self.async_session.commit()
-        return deleted.rowcount, scrubbed.rowcount
+        return (
+            typing.cast(CursorResult[typing.Any], deleted).rowcount,
+            typing.cast(CursorResult[typing.Any], scrubbed).rowcount,
+        )

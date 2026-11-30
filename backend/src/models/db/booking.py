@@ -1,11 +1,16 @@
 import datetime
 import decimal
+import typing
 
 import sqlalchemy
 from sqlalchemy.orm import Mapped as SQLAlchemyMapped, mapped_column as sqlalchemy_mapped_column, relationship
 from sqlalchemy.sql import functions as sqlalchemy_functions
 
 from src.repository.table import Base
+
+if typing.TYPE_CHECKING:
+    from src.models.db.account import Account
+    from src.models.db.field import Field
 
 
 class Booking(Base):  # type: ignore
@@ -40,8 +45,8 @@ class Booking(Base):  # type: ignore
         server_onupdate=sqlalchemy.schema.FetchedValue(for_update=True),
     )
 
-    field: SQLAlchemyMapped["Field"] = relationship("Field", back_populates="bookings")  # type: ignore[name-defined]
-    account: SQLAlchemyMapped["Account"] = relationship("Account")  # type: ignore[name-defined]
+    field: SQLAlchemyMapped["Field"] = relationship("Field", back_populates="bookings")
+    account: SQLAlchemyMapped["Account"] = relationship("Account")
     status_history: SQLAlchemyMapped[list["BookingStatusHistory"]] = relationship(
         "BookingStatusHistory", back_populates="booking", cascade="all, delete-orphan"
     )
@@ -56,9 +61,7 @@ class BookingStatusHistory(Base):  # type: ignore
     booking_id: SQLAlchemyMapped[int] = sqlalchemy_mapped_column(
         sqlalchemy.ForeignKey("booking.id", ondelete="CASCADE"), nullable=False
     )
-    old_status: SQLAlchemyMapped[str | None] = sqlalchemy_mapped_column(
-        sqlalchemy.String(length=16), nullable=True
-    )
+    old_status: SQLAlchemyMapped[str | None] = sqlalchemy_mapped_column(sqlalchemy.String(length=16), nullable=True)
     new_status: SQLAlchemyMapped[str] = sqlalchemy_mapped_column(sqlalchemy.String(length=16), nullable=False)
     changed_by_account_id: SQLAlchemyMapped[int | None] = sqlalchemy_mapped_column(
         sqlalchemy.ForeignKey("account.id", ondelete="SET NULL"), nullable=True

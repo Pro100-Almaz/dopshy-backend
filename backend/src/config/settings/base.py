@@ -21,7 +21,6 @@ class BackendBaseSettings(BaseSettings):
     DOCS_URL: str = "/docs"
     OPENAPI_URL: str = "/openapi.json"
     REDOC_URL: str = "/redoc"
-    OPENAPI_PREFIX: str = ""
 
     DB_POSTGRES_HOST: str = decouple.config("POSTGRES_HOST", cast=str)  # type: ignore
     DB_MAX_POOL_CON: int = decouple.config("DB_MAX_POOL_CON", cast=int)  # type: ignore
@@ -70,6 +69,12 @@ class BackendBaseSettings(BaseSettings):
     # payment webhook to the bot at `/webhooks/apipay`. APIPAY_API_KEY and
     # APIPAY_WEBHOOK_SECRET belong to the bot service, which creates the invoices
     # and verifies the webhook signature itself. See https://apipay.kz/for-ai.
+
+    # Face-ID terminals (/iclock/*): comma-separated IPs/CIDRs allowed to call the PUSH endpoints.
+    # Empty = allow all (a WARNING is logged at startup).
+    ICLOCK_ALLOWED_IPS: str = decouple.config("ICLOCK_ALLOWED_IPS", cast=str, default="")  # type: ignore
+    # Fernet key that encrypts stored face photos; photo upload is refused (503) while unset.
+    ACCESS_PHOTO_KEY: str = decouple.config("ACCESS_PHOTO_KEY", cast=str, default="")  # type: ignore
 
     IS_ALLOWED_CREDENTIALS: bool = decouple.config("IS_ALLOWED_CREDENTIALS", cast=bool)  # type: ignore
     ALLOWED_ORIGINS: list[str] = [
@@ -130,6 +135,5 @@ class BackendBaseSettings(BaseSettings):
             "docs_url": self.DOCS_URL,
             "openapi_url": self.OPENAPI_URL,
             "redoc_url": self.REDOC_URL,
-            "openapi_prefix": self.OPENAPI_PREFIX,
             "api_prefix": self.API_PREFIX,
         }
