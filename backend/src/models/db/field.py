@@ -1,11 +1,15 @@
 import datetime
 import decimal
+import typing
 
 import sqlalchemy
 from sqlalchemy.orm import Mapped as SQLAlchemyMapped, mapped_column as sqlalchemy_mapped_column, relationship
 from sqlalchemy.sql import functions as sqlalchemy_functions
 
 from src.repository.table import Base
+
+if typing.TYPE_CHECKING:
+    from src.models.db.booking import Booking
 
 
 class Field(Base):  # type: ignore
@@ -32,9 +36,7 @@ class Field(Base):  # type: ignore
     pricing_rules: SQLAlchemyMapped[list["FieldPricingRule"]] = relationship(
         "FieldPricingRule", back_populates="field", cascade="all, delete-orphan"
     )
-    bookings: SQLAlchemyMapped[list["Booking"]] = relationship(  # type: ignore[name-defined]
-        "Booking", back_populates="field"
-    )
+    bookings: SQLAlchemyMapped[list["Booking"]] = relationship("Booking", back_populates="field")
 
     __mapper_args__ = {"eager_defaults": True}
 

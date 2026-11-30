@@ -132,7 +132,7 @@ class BookingService:
 
         url = base_url.rstrip("/") + "/api/manager/bookings/all"
 
-        params = {}
+        params: dict[str, int | str] = {}
         if page is not None:
             params["page"] = page
         if search is not None:
@@ -179,7 +179,7 @@ class BookingService:
             )
         url = base_url.rstrip("/") + f"/api/manager/bookings/range/{start_date}/{end_date}"
 
-        params = {}
+        params: dict[str, int | str] = {}
         if page is not None:
             params["page"] = page
         if field is not None:

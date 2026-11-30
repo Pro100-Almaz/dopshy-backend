@@ -117,7 +117,7 @@ class BookingBatchInCreate(pydantic.BaseModel):
     phone: str | None = None
     notes: str | None = None
     price_total: decimal.Decimal | None = None
-    prepayment: decimal.Decimal = 0
+    prepayment: decimal.Decimal = decimal.Decimal(0)
     discount_id: int | str | None = None
     reserved_until: int | None = None
     # Admin/super-admin only: hold the slot for 24h without ApiPay or avans.
@@ -188,9 +188,7 @@ class BookingRefundIn(pydantic.BaseModel):
 
     amount: int = pydantic.Field(gt=0, le=99_999_999)
     comment: str | None = pydantic.Field(default=None, max_length=500)
-    request_key: str | None = pydantic.Field(
-        default=None, min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$"
-    )
+    request_key: str | None = pydantic.Field(default=None, min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 class BookingOut(pydantic.BaseModel):
@@ -323,23 +321,3 @@ class BotBookingRaw(pydantic.BaseModel):
     @classmethod
     def _blank_to_none(cls, v: object) -> object:
         return None if v == "" else v
-
-    def to_booking_out(self) -> BookingOut:
-        duration = self.time_end - self.time_start
-        duration_hours = max(1, round(duration.total_seconds() / 3600))
-        return BookingOut(
-            id=self.id,
-            field_id=self.field,
-            account_id=None,
-            guest_name=self.customer_name,
-            guest_phone=self.phone,
-            guest_email=None,
-            start_datetime=self.time_start,
-            duration_hours=duration_hours,
-            total_price=self.price_total,
-            status=self.state,
-            source=self.source,
-            notes=self.notes,
-            created_at=self.created_at,
-            updated_at=self.updated_at,
-        )
