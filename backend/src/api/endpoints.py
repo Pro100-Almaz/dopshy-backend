@@ -1,6 +1,7 @@
 import fastapi
 
 from src.api.routes.academy import router as academy_router
+from src.api.routes.access import router as access_router
 from src.api.routes.account import router as account_router
 from src.api.routes.agent_test import router as agent_test_router
 from src.api.routes.authentication import router as auth_router
@@ -31,3 +32,4 @@ router.include_router(router=boxing_router)
 router.include_router(router=football_router)
 router.include_router(router=history_router)
 router.include_router(router=agent_test_router)
+router.include_router(router=access_router)

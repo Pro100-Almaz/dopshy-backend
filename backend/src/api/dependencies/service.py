@@ -1,11 +1,13 @@
 import fastapi
 
 from src.api.dependencies.repository import get_repository
+from src.repository.crud.access import AccessCRUDRepository
 from src.repository.crud.account import AccountCRUDRepository
 from src.repository.crud.booking import BookingCRUDRepository
 from src.repository.crud.booking_prefill import BookingPrefillCRUDRepository
 from src.repository.crud.field import FieldCRUDRepository
 from src.services.academy import AcademyService
+from src.services.access import AccessService
 from src.services.account import AccountService
 from src.services.agent_test import AgentTestService
 from src.services.booking import BookingService
@@ -16,6 +18,7 @@ from src.services.customer_discount import CustomerDiscountService
 from src.services.document import DocumentService
 from src.services.field import FieldService
 from src.services.history import HistoryService
+from src.services.iclock import IClockService
 
 
 def get_account_service(
@@ -76,3 +79,15 @@ def get_document_service() -> DocumentService:
 
 def get_history_service() -> HistoryService:
     return HistoryService()
+
+
+def get_access_service(
+    access_repo: AccessCRUDRepository = fastapi.Depends(get_repository(repo_type=AccessCRUDRepository)),
+) -> AccessService:
+    return AccessService(access_repo=access_repo)
+
+
+def get_iclock_service(
+    access_repo: AccessCRUDRepository = fastapi.Depends(get_repository(repo_type=AccessCRUDRepository)),
+) -> IClockService:
+    return IClockService(access_repo=access_repo)
