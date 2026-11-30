@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from src.models.db.access import (
     AccessDevice,
     AccessEvent,
+    AccessEventRejected,
     AccessPerson,
     AccessPresence,
     DeviceCommand,
@@ -257,6 +258,15 @@ class AccessCRUDRepository(BaseCRUDRepository):
         """Idempotent: None when the device re-sent an event we already have."""
         stmt = pg_insert(AccessEvent).values(**values).on_conflict_do_nothing(constraint="uq_access_event_dedup")
         return await self.async_session.scalar(stmt.returning(AccessEvent.id))
+
+    async def add_rejected(self, device_id: int, table_name: str, raw: str, error: str) -> None:
+        await self.add(AccessEventRejected(device_id=device_id, table_name=table_name, raw=raw, error=error))
+
+    async def list_rejected(self, limit: int) -> list[AccessEventRejected]:
+        result = await self.async_session.execute(
+            sqlalchemy.select(AccessEventRejected).order_by(AccessEventRejected.id.desc()).limit(limit)
+        )
+        return list(result.scalars())
 
     async def upsert_presence(self, person_id: int, state: str, event_id: int, event_time: datetime.datetime) -> None:
         """One atomic statement; a late event (older updated_at) leaves newer state untouched."""

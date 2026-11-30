@@ -64,6 +64,7 @@ class FakeRepo:
         self.next_pin_calls: list[bool] = []
         self.unsynced: list[tuple[int, int]] = []
         self.rollbacks = 0
+        self.rejected_rows: list[tuple] = []
         self.rejected: set[tuple[int, int]] = set()
 
     # generic
@@ -174,6 +175,9 @@ class FakeRepo:
 
     async def get_presence(self, person_id):
         return self.presence.get(person_id)
+
+    async def add_rejected(self, device_id, table_name, raw, error):
+        self.rejected_rows.append((device_id, table_name, raw, error))
 
     async def upsert_presence(self, person_id, state, event_id, event_time):
         current = self.presence.get(person_id)
@@ -1063,6 +1067,7 @@ ACCESS_TABLES = [
     "device_command",
     "access_event",
     "access_presence",
+    "access_event_rejected",
 ]
 
 
@@ -1435,3 +1440,27 @@ async def test_guest_card_no_within_32_bit_range(repo, access):
     for _ in range(20):
         out = await access.create_person(PersonIn(person_type="guest", name="G"))
         assert 1_000_000_000 <= out.card_no <= 4_294_967_295
+
+
+async def test_unparseable_line_is_dead_lettered_and_batch_succeeds(repo):
+    repo.persons.append(make_person())
+    body = "garbage\n100245\t2026-12-01 08:00:00\t0\t15\t0\t0"
+    assert await IClockService(repo).ingest(make_device(protocol=zk.TA_PUSH), "ATTLOG", body) == "OK:1"
+    assert len(repo.rejected_rows) == 1 and repo.rejected_rows[0][:3] == (1, "ATTLOG", "garbage")
+
+
+async def test_db_error_line_is_dead_lettered(repo):
+    repo.persons.append(make_person())
+
+    async def boom(**v):
+        raise RuntimeError("db down")
+
+    repo.insert_event = boom  # type: ignore[method-assign]
+    line = "100245\t2026-12-01 08:00:00\t0\t15\t0\t0"
+    assert await IClockService(repo).ingest(make_device(protocol=zk.TA_PUSH), "ATTLOG", line) == "OK:0"
+    assert repo.rollbacks == 1 and "RuntimeError: db down" in repo.rejected_rows[0][3]
+
+
+async def test_rejected_events_route_is_admin_only():
+    async with _client_for("manager") as client:
+        assert (await client.get("/api/access/rejected-events")).status_code == 403

@@ -92,6 +92,16 @@ def upgrade() -> None:
     sa.UniqueConstraint('device_id', 'pin', 'event_time', 'event_code', name='uq_access_event_dedup')
     )
     op.create_index('ix_access_event_event_time', 'access_event', ['event_time'], unique=False)
+    op.create_table('access_event_rejected',
+    sa.Column('id', sa.Integer(), nullable=False),
+    sa.Column('device_id', sa.Integer(), nullable=False),
+    sa.Column('table_name', sa.String(length=32), nullable=False),
+    sa.Column('raw', sa.Text(), nullable=False),
+    sa.Column('error', sa.Text(), nullable=False),
+    sa.Column('received_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+    sa.ForeignKeyConstraint(['device_id'], ['access_device.id'], ondelete='CASCADE'),
+    sa.PrimaryKeyConstraint('id')
+    )
     op.create_table('access_presence',
     sa.Column('person_id', sa.Integer(), nullable=False),
     sa.Column('state', sa.String(length=3), nullable=False),
@@ -104,6 +114,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_table('access_event_rejected')
     op.drop_table('access_presence')
     op.drop_index('ix_access_event_event_time', table_name='access_event')
     op.drop_table('access_event')

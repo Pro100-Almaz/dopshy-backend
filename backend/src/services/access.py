@@ -24,6 +24,7 @@ from src.models.schemas.access import (
     PersonOut,
     PersonUpdate,
     PresenceOut,
+    RejectedEventOut,
     SyncOut,
 )
 from src.repository.crud.access import AccessCRUDRepository, PinRangeExhausted
@@ -338,6 +339,9 @@ class AccessService:
     ) -> list[EventOut]:
         rows = await self.repo.list_events(person_id, start, end, direction, limit, offset)
         return [EventOut.model_validate(e) for e in rows]
+
+    async def rejected_events(self, limit: int) -> list[RejectedEventOut]:
+        return [RejectedEventOut.model_validate(r) for r in await self.repo.list_rejected(limit)]
 
     async def daily(self, day: datetime.date) -> DailyOut:
         start = datetime.datetime.combine(day, datetime.time.min, tzinfo=zk.DEVICE_TZ)

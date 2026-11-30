@@ -19,6 +19,7 @@ from src.models.schemas.access import (
     PersonUpdate,
     PhotoIn,
     PresenceOut,
+    RejectedEventOut,
 )
 from src.services.access import AccessService
 
@@ -48,6 +49,14 @@ async def events(
     offset: int = fastapi.Query(default=0, ge=0),
 ) -> list[EventOut]:
     return await service.events(person_id, from_, to, direction, limit, offset)
+
+
+@router.get("/rejected-events", response_model=list[RejectedEventOut], dependencies=_admin)
+async def rejected_events(
+    service: Service, limit: int = fastapi.Query(default=100, ge=1, le=1000)
+) -> list[RejectedEventOut]:
+    """Dead-letter: event lines that failed to parse or insert."""
+    return await service.rejected_events(limit)
 
 
 @router.get("/daily", response_model=DailyOut, dependencies=_staff)

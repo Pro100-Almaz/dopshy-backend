@@ -125,3 +125,12 @@ class DailyOut(pydantic.BaseModel):
     date: datetime.date
     attendance: list[DailyEntryOut]
     absentees: list[AbsenteeOut]
+
+
+class RejectedEventOut(_Out):
+    id: int
+    device_id: int
+    table_name: str
+    raw: str
+    error: str
+    received_at: datetime.datetime

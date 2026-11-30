@@ -52,8 +52,12 @@ class IClockService:
         for line in body.splitlines():
             try:
                 event = parse(line)
-                if event is None:
-                    continue
+            except Exception as exc:
+                await self._reject(device, table, line, exc)
+                continue
+            if event is None:
+                continue
+            try:
                 if event.pin not in people:
                     people[event.pin] = await self.repo.get_person_by_pin(event.pin) if event.pin else None
                 person = people[event.pin]
@@ -74,8 +78,8 @@ class IClockService:
                     if event_id is not None and granted and person is not None and person.status == "active":
                         await self.repo.upsert_presence(person.id, device.direction, event_id, event.event_time)
                 count += 1
-            except Exception:  # one bad line must not fail the batch
-                loguru.logger.warning(f"iclock {device.sn}: skipped bad {table} line: {line[:200]!r}")
+            except Exception as exc:  # one bad line must not fail the batch
+                await self._reject(device, table, line, exc)
         if table == "ATTLOG" and stamp:
             device.attlog_stamp = stamp
         await self.repo.commit()
@@ -94,6 +98,15 @@ class IClockService:
             return None, "photo file missing"
         b64 = base64.b64encode(data).decode()
         return zk.face_upsert_command(device.protocol, pin=person.pin, photo_b64=b64)[1], ""
+
+    async def _reject(self, device: AccessDevice, table: str, line: str, exc: Exception) -> None:
+        """Dead-letter a bad line in its own savepoint; never raises."""
+        loguru.logger.warning(f"iclock {device.sn}: rejected {table} line ({type(exc).__name__}): {line[:200]!r}")
+        try:
+            async with self.repo.savepoint():
+                await self.repo.add_rejected(device.id, table, line[:4000], f"{type(exc).__name__}: {exc}"[:1000])
+        except Exception:
+            loguru.logger.exception(f"iclock {device.sn}: could not store rejected line")
 
     async def getrequest(self, device: AccessDevice) -> str:
         pending = await self.repo.pending_commands(device.id, now())
