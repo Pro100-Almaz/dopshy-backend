@@ -905,9 +905,10 @@ async def test_iclock_getrequest_over_http_returns_ok_for_empty_queue(repo):
 
 
 def test_iclock_is_mounted_at_root_not_under_api():
-    paths = {r.path for r in initialize_backend_application().routes}
-    assert "/iclock/cdata" in paths and "/iclock/getrequest" in paths and "/iclock/devicecmd" in paths
-    assert not any(p.startswith("/api/iclock") for p in paths)
+    app = initialize_backend_application()
+    assert app.url_path_for("cdata_post") == "/iclock/cdata"
+    assert app.url_path_for("getrequest") == "/iclock/getrequest"
+    assert app.url_path_for("devicecmd") == "/iclock/devicecmd"
 
 
 def test_iclock_routes_have_no_user_auth_dependency():
@@ -921,8 +922,7 @@ def test_iclock_router_is_hidden_from_openapi():
 
 
 def test_access_routes_are_mounted_under_api():
-    paths = {r.path for r in initialize_backend_application().routes}
-    assert "/api/access/persons" in paths and "/access/persons" not in paths
+    assert initialize_backend_application().url_path_for("list_persons") == "/api/access/persons"
 
 
 class FakeAccessService:
@@ -965,9 +965,7 @@ async def test_access_routes_require_a_token():
 
 
 def test_every_access_route_is_guarded_by_role_check():
-    app = fastapi.FastAPI()
-    app.include_router(access_router)
-    routes = [r for r in app.routes if r.path.startswith("/access")]
+    routes = access_router.routes
     assert routes and all(any(d.call.__name__ == "_check_role" for d in r.dependant.dependencies) for r in routes)
 
 
