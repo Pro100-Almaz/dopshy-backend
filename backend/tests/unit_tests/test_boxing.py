@@ -245,11 +245,13 @@ async def test_boxing_mutations_proxy_to_academy_service() -> None:
         academy_service=FakeAcademyService(),
     )
     trial_subscribed = await set_trial_subscribed(
+        background_tasks=fastapi.BackgroundTasks(),
         trial_id=44,
         payload=SubscriptionUpdate(subscribed=True),
         academy_service=FakeAcademyService(),
     )
     student_subscribed = await set_student_subscribed(
+        background_tasks=fastapi.BackgroundTasks(),
         student_id=12,
         payload=SubscriptionUpdate(subscribed=True),
         academy_service=FakeAcademyService(),

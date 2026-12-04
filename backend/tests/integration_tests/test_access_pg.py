@@ -271,3 +271,23 @@ async def test_hand_written_migration_upgrades_and_downgrades_on_real_postgres()
         await engine.dispose()
         async with create_async_engine(DATABASE_URL).begin() as conn:
             await conn.execute(sqlalchemy.text(f'DROP SCHEMA "{schema}" CASCADE'))
+
+
+async def test_event_feed_has_person_name_deny_reason_and_filters(repo):
+    device, person = await _device(repo), await _person(repo)
+    await repo.insert_event(**_event(device, person, NOW))
+    denied = dict(_event(device, person, NOW + datetime.timedelta(seconds=5), code=29), granted=False)
+    await repo.insert_event(**denied, deny_reason="subscription_blocked")
+    unknown = dict(_event(device, person, NOW + datetime.timedelta(seconds=9), code=27), person_id=None, pin=0)
+    await repo.insert_event(**dict(unknown, granted=False), deny_reason="not_recognized")
+    await repo.commit()
+
+    feed = await repo.list_events(None, None, None, None, 10, 0)
+    assert [(e.deny_reason, name) for e, name in feed] == [
+        ("not_recognized", None),
+        ("subscription_blocked", "P1"),
+        (None, "P1"),
+    ]
+    refusals = await repo.list_events(None, None, None, None, 10, 0, granted=False, device_id=device.id)
+    assert len(refusals) == 2 and all(not e.granted for e, _ in refusals)
+    assert await repo.list_events(None, None, None, None, 10, 0, device_id=device.id + 99) == []

@@ -50,6 +50,9 @@ class PersonIn(pydantic.BaseModel):
     valid_from: datetime.datetime | None = None
     valid_to: datetime.datetime | None = None
     consent_at: datetime.datetime | None = None
+    # Link to the bot's students: access then follows their subscription (any sport). ref_name defaults to name.
+    ref_phone: str | None = pydantic.Field(default=None, min_length=10, max_length=20)
+    ref_name: str | None = pydantic.Field(default=None, min_length=1, max_length=128)
 
 
 class PersonUpdate(pydantic.BaseModel):
@@ -82,6 +85,8 @@ class PersonOut(_Out):
     has_photo: bool = False
     consent_at: datetime.datetime | None
     status: str
+    ref_phone: str | None = None
+    subscription_blocked: bool = False
     sync: list[SyncOut] = []
 
 
@@ -95,6 +100,8 @@ class EventOut(_Out):
     verify_type: int | None
     event_code: int
     granted: bool
+    deny_reason: str | None = None  # subscription_blocked | expired | revoked | not_recognized | qr_invalid | ...
+    person_name: str | None = None
 
 
 class PresenceOut(pydantic.BaseModel):

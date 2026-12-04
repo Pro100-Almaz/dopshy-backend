@@ -50,6 +50,15 @@ class AccessPerson(Base):  # type: ignore
     status: SQLAlchemyMapped[str] = sqlalchemy_mapped_column(
         sqlalchemy.String(length=16), nullable=False, default="active", server_default="active"
     )
+    # Link to the bot's students (one identity across sports): normalized parent phone + child name.
+    ref_phone: SQLAlchemyMapped[str | None] = sqlalchemy_mapped_column(sqlalchemy.String(length=20), nullable=True)
+    ref_name_key: SQLAlchemyMapped[str | None] = sqlalchemy_mapped_column(sqlalchemy.String(length=128), nullable=True)
+    # No active subscription in the bot: kept on the terminals but outside its validity window.
+    subscription_blocked: SQLAlchemyMapped[bool] = sqlalchemy_mapped_column(
+        sqlalchemy.Boolean, nullable=False, default=False, server_default=sqlalchemy.false()
+    )
+
+    __table_args__ = (sqlalchemy.UniqueConstraint("ref_phone", "ref_name_key", name="uq_access_person_ref"),)
 
 
 class DevicePersonSync(Base):  # type: ignore
@@ -125,6 +134,7 @@ class AccessEvent(Base):  # type: ignore
     verify_type: SQLAlchemyMapped[int | None] = sqlalchemy_mapped_column(sqlalchemy.Integer, nullable=True)
     event_code: SQLAlchemyMapped[int] = sqlalchemy_mapped_column(sqlalchemy.Integer, nullable=False)
     granted: SQLAlchemyMapped[bool] = sqlalchemy_mapped_column(sqlalchemy.Boolean, nullable=False)
+    deny_reason: SQLAlchemyMapped[str | None] = sqlalchemy_mapped_column(sqlalchemy.String(length=32), nullable=True)
     raw: SQLAlchemyMapped[str] = sqlalchemy_mapped_column(sqlalchemy.Text, nullable=False)
     received_at: SQLAlchemyMapped[datetime.datetime] = sqlalchemy_mapped_column(
         sqlalchemy.DateTime(timezone=True), nullable=False, server_default=sqlalchemy_functions.now()

@@ -35,17 +35,24 @@ class IClockService:
         await self.repo.commit()  # persists last_seen_at
         return block
 
+    async def push_config(self, device: AccessDevice) -> str:
+        block = zk.access_push_block(device.registry_code) if device.protocol == zk.ACCESS_PUSH else "OK"
+        await self.repo.commit()  # persists last_seen_at
+        return block
+
     async def registry(self, device: AccessDevice) -> str:
         if not device.registry_code:
             device.registry_code = zk.new_registry_code()
         await self.repo.commit()
         return f"RegistryCode={device.registry_code}"
 
-    async def ingest(self, device: AccessDevice, table: str, body: str, stamp: str | None = None) -> str:
+    async def ingest(
+        self, device: AccessDevice, table: str, body: str, stamp: str | None = None, tablename: str | None = None
+    ) -> str:
         """Persist rtlog/ATTLOG lines (other tables are acknowledged only), then commit and answer."""
         if table not in _PARSERS:
             await self.repo.commit()  # persists last_seen_at
-            return "OK"
+            return zk.tabledata_ack(tablename, body) if table == "tabledata" and tablename else "OK"
         parse, protocol = _PARSERS[table]
         count = 0
         people: dict[int, AccessPerson | None] = {}
@@ -63,6 +70,14 @@ class IClockService:
                         people[event.pin] = await self.repo.get_person_by_pin(event.pin) if event.pin else None
                     person = people[event.pin]
                     granted = zk.is_granted(protocol, event.event_code)
+                    reason = zk.deny_reason(
+                        granted,
+                        event,
+                        person_found=person is not None,
+                        person_status=person.status if person else None,
+                        subscription_blocked=bool(person and person.subscription_blocked),
+                        valid_to=person.valid_to if person else None,
+                    )
                     event_id = await self.repo.insert_event(
                         device_id=device.id,
                         person_id=person.id if person else None,
@@ -72,6 +87,7 @@ class IClockService:
                         verify_type=event.verify_type,
                         event_code=event.event_code,
                         granted=granted,
+                        deny_reason=reason,
                         raw=event.raw,
                     )
                     # revoked/expired people keep their event but never change presence

@@ -3,6 +3,7 @@
 import dataclasses
 import datetime
 import functools
+import hashlib
 import ipaddress
 import secrets
 import urllib.parse
@@ -22,17 +23,34 @@ MAX_COMMANDS_PER_POLL = 10
 MAX_FACE_COMMANDS_PER_POLL = 2
 NAME_MAX_LEN = 31
 
-# verify against protocol doc: config/option blocks returned to the device
-ACCESS_CONFIG_BLOCK = (
-    "ServerVersion=3.0.1\nServerName=ADMS\nPushProtVer=3.1.2\nErrorDelay=60\nRequestDelay=3\n"
-    "TransTimes=00:00;14:00\nTransInterval=1\nTransTables=User Transaction\nRealtime=1\nTimeoutSec=10"
+# Config returned to Access PUSH devices. PushProtVer must stay 3.0.1: a server advertising 3.1.1+ makes the
+# device switch to encrypted communication (/iclock/exchange), which we do not implement; the lower of the
+# device's pushver and ours is used. Shape follows open-source servers verified on real firmware.
+PUSH_PROT_VER = "3.0.1"
+_ACCESS_BLOCK_TAIL = (
+    "ErrorDelay=60\nRequestDelay=3\nTransTimes=00:00;14:00\nTransInterval=1\nTransTables=User Transaction\n"
+    "Realtime=1\nTimeoutSec=10"
 )
+ACCESS_CONFIG_BLOCK = f"ServerVersion=3.0.1\nServerName=ADMS\nPushProtVer={PUSH_PROT_VER}\n{_ACCESS_BLOCK_TAIL}"
+ACCESS_PUSH_BLOCK = f"ServerVersion=3.0.1\nServerName=ADMS\nPushVersion={PUSH_PROT_VER}\n{_ACCESS_BLOCK_TAIL}"
+# verify against protocol doc: option block returned to T&A devices
 TA_OPTION_BLOCK = (
     "OPERLOGStamp=9999\nATTPHOTOStamp=None\nErrorDelay=30\nDelay=5\nTransTimes=00:00;14:00\nTransInterval=1\n"
     "TransFlag=TransData AttLog OpLog EnrollUser ChgUser UserPic BioPhoto\nTimeZone=5\nRealtime=1\nEncrypt=None"
 )
 
 FACE_KINDS = frozenset({"face_upsert"})
+
+# Why a pass was refused, shown to the admin. Our own data decides first (it knows about subscriptions);
+# the device's event code is the fallback.
+DENY_SUBSCRIPTION_BLOCKED = "subscription_blocked"
+DENY_EXPIRED = "expired"
+DENY_REVOKED = "revoked"
+DENY_NOT_RECOGNIZED = "not_recognized"
+DENY_QR_INVALID = "qr_invalid"
+DENY_DEVICE = "device_denied"  # refused for a reason we cannot name; see event_code
+# Access PUSH rtlog denial codes. verify against protocol doc
+ACCESS_DENY_CODES = {27: DENY_NOT_RECOGNIZED, 29: DENY_EXPIRED}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -42,6 +60,7 @@ class ParsedEvent:
     event_code: int
     verify_type: int | None
     raw: str
+    card_no: int = 0  # card / static-QR number presented (rtlog only); 0 = none
 
 
 def parse_device_time(value: str) -> datetime.datetime:
@@ -60,6 +79,7 @@ def parse_rtlog_line(line: str) -> ParsedEvent | None:
         event_code=int(fields.get("event", 0)),
         verify_type=int(verify) if verify else None,
         raw=line.strip(),
+        card_no=int(fields.get("cardno") or 0),
     )
 
 
@@ -93,17 +113,62 @@ def is_granted(protocol: str, event_code: int) -> bool:
     return event_code in (ACCESS_SUCCESS_CODES if protocol == ACCESS_PUSH else TA_SUCCESS_CODES)
 
 
+def deny_reason(
+    granted: bool,
+    event: ParsedEvent,
+    person_found: bool,
+    person_status: str | None = None,
+    subscription_blocked: bool = False,
+    valid_to: datetime.datetime | None = None,
+) -> str | None:
+    if granted:
+        return None
+    if not person_found:
+        return DENY_QR_INVALID if event.card_no else DENY_NOT_RECOGNIZED
+    if subscription_blocked:
+        return DENY_SUBSCRIPTION_BLOCKED
+    if person_status == "revoked":
+        return DENY_REVOKED
+    if person_status == "expired" or (valid_to is not None and valid_to < event.event_time):
+        return DENY_EXPIRED
+    return ACCESS_DENY_CODES.get(event.event_code, DENY_DEVICE)
+
+
 def new_registry_code() -> str:
     return secrets.token_urlsafe(8)[:10]
 
 
+def _session_id(registry_code: str) -> str:
+    """Stable per registration, so the device sees the same session across requests."""
+    return hashlib.sha256(f"session:{registry_code}".encode()).hexdigest()[:16]
+
+
 def access_config_block(registry_code: str | None) -> str:
-    head = f"RegistryCode={registry_code}\n" if registry_code else ""
-    return f"{head}{ACCESS_CONFIG_BLOCK}\nSessionID={secrets.token_hex(8)}"
+    """Init reply (GET cdata?options=all): plain OK until registered, which makes the device POST /iclock/registry."""
+    if not registry_code:
+        return "OK"
+    return f"registry=ok\nRegistryCode={registry_code}\n{ACCESS_CONFIG_BLOCK}\nSessionID={_session_id(registry_code)}"
+
+
+def access_push_block(registry_code: str | None) -> str:
+    """POST /iclock/push reply. A 404 or empty reply here makes the device loop back to registration."""
+    if not registry_code:
+        return "OK"
+    return f"{ACCESS_PUSH_BLOCK}\nSessionID={_session_id(registry_code)}"
+
+
+def tabledata_ack(tablename: str, body: str) -> str:
+    """tabledata uploads are acknowledged as ``<tablename>=<count>``; a bare OK makes the device resend."""
+    return f"{tablename}={sum(1 for line in body.splitlines() if line.strip())}"
 
 
 def ta_option_block(sn: str, attlog_stamp: str | None) -> str:
     return f"GET OPTION FROM: {sn}\nATTLOGStamp={attlog_stamp or 'None'}\n{TA_OPTION_BLOCK}"
+
+
+# EndTime for a person without an active subscription: they stay enrolled, so the device reports
+# "outside validity" instead of "unknown face". Must stay after 2000-01-01, whose encoding is 0 = no limit.
+BLOCKED_VALID_TO = datetime.datetime(2001, 1, 1, tzinfo=DEVICE_TZ)
 
 
 def encode_zk_time(value: datetime.datetime | None) -> int:

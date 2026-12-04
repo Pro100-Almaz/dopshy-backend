@@ -11,6 +11,7 @@ import loguru
 import sqlalchemy.exc
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from src.config.manager import settings
 from src.models.db.access import AccessDevice, AccessPerson
 from src.models.schemas.access import (
     AbsenteeOut,
@@ -29,7 +30,8 @@ from src.models.schemas.access import (
 )
 from src.repository.crud.access import AccessCRUDRepository, PinRangeExhausted
 from src.repository.database import async_db
-from src.services import photo_crypto, zkteco_protocol as zk
+from src.services import access_subscription, photo_crypto, zkteco_protocol as zk
+from src.services.academy import AcademyService
 
 PHOTO_DIR = pathlib.Path(__file__).resolve().parent.parent.parent / "access_photos"  # not under /media: biometric
 MAX_PHOTO_BYTES = 200 * 1024  # verify against protocol doc
@@ -38,11 +40,12 @@ MAX_PIXELS = 16_000_000  # ~48 MB decoded RGB; caps memory per upload
 MAX_SIDE = 640
 JPEG_QUALITIES = (85, 75, 65, 55, 45, 35)
 ONLINE_WINDOW = datetime.timedelta(minutes=2)
-_MAINTENANCE_INTERVAL_SECONDS = 300
+_MAINTENANCE_INTERVAL_SECONDS = 120  # subscription changes must reach the terminals within 5 min
 _RECONCILE_HOUR = 3  # Asia/Almaty
 _PIN_ATTEMPTS = 3
 _EXPIRE_LOCK_KEY = 0x5A4B0001  # advisory-lock keys: one per background job, fixed forever
 _RECONCILE_LOCK_KEY = 0x5A4B0002
+_SUBSCRIPTION_LOCK_KEY = 0x5A4B0003
 _CARD_MIN, _CARD_MAX = 1_000_000_000, 4_294_967_295  # 32-bit card number; verify against protocol doc
 
 
@@ -155,15 +158,23 @@ class AccessService:
         """
         has_photo = bool(person.face_photo_url)
         photo_present = has_photo and pathlib.Path(person.face_photo_url or "").exists()
+        blocked = person.subscription_blocked
         for device in devices:
+            if blocked and device.protocol == zk.TA_PUSH:
+                # T&A users have no validity window: remove them; unblocking re-sends user + face.
+                for kind, payload in zk.delete_commands(device.protocol, pin=person.pin):
+                    await self.repo.enqueue(device.id, person.id, kind, payload)
+                await self.repo.reset_sync(device.id, person.id, face_synced=True)
+                await self.repo.set_sync_flag(device.id, person.id, user_synced=True)  # nothing left to sync
+                continue
             await self.repo.reset_sync(device.id, person.id, face_synced=(not has_photo) if include_face else None)
             commands = zk.user_upsert_commands(
                 device.protocol,
                 pin=person.pin,
                 name=person.name,
                 card_no=person.card_no,
-                valid_from=person.valid_from,
-                valid_to=person.valid_to,
+                valid_from=None if blocked else person.valid_from,
+                valid_to=zk.BLOCKED_VALID_TO if blocked else person.valid_to,
             )
             if include_face and photo_present:
                 commands.append(zk.face_upsert_command(device.protocol, pin=person.pin, photo_b64=""))
@@ -209,7 +220,14 @@ class AccessService:
         explicit_pin = payload.pin if (payload.pin and not guest) else None
         if explicit_pin and await self.repo.pin_exists(explicit_pin):
             raise _conflict("PIN already in use.")
-        values = payload.model_dump(exclude={"pin"})
+        values = payload.model_dump(exclude={"pin", "ref_phone", "ref_name"})
+        values["subscription_blocked"] = False
+        if payload.ref_phone:
+            ref_phone, ref_name_key = access_subscription.ref_key(payload.ref_phone, payload.ref_name or payload.name)
+            if await self.repo.ref_exists(ref_phone, ref_name_key):
+                raise _conflict("A person is already linked to this phone and child name.")
+            # blocked until the next subscription sync confirms an active subscription
+            values.update(ref_phone=ref_phone, ref_name_key=ref_name_key, subscription_blocked=True)
         for _ in range(_PIN_ATTEMPTS):
             try:
                 pin = explicit_pin or await self.repo.next_pin(guest=guest)
@@ -223,9 +241,11 @@ class AccessService:
             try:
                 async with self.repo.savepoint():
                     await self.repo.add(person)
-            except sqlalchemy.exc.IntegrityError:  # concurrent request took the PIN (or card number)
+            except sqlalchemy.exc.IntegrityError:  # concurrent request took the PIN (or card number, or link)
                 if explicit_pin:
                     raise _conflict("PIN already in use.")
+                if payload.ref_phone and await self.repo.ref_exists(values["ref_phone"], values["ref_name_key"]):
+                    raise _conflict("A person is already linked to this phone and child name.")
                 continue
             await self._enqueue_upsert(person, await self.repo.list_devices(active_only=True))
             await self.repo.commit()
@@ -322,6 +342,36 @@ class AccessService:
         await self.repo.commit()
         return count
 
+    async def apply_subscriptions(self, subscribed: set[access_subscription.RefKey]) -> int:
+        """Block/unblock linked persons to match the bot; fan out only the ones that changed. Returns that count."""
+        if not await self.repo.try_advisory_xact_lock(_SUBSCRIPTION_LOCK_KEY):
+            loguru.logger.info("Access subscription sync skipped: another worker holds the lock.")
+            return 0
+        persons = await self.repo.linked_active_persons()
+        if not subscribed and any(not p.subscription_blocked for p in persons):
+            loguru.logger.warning("Access: bot reports no active subscriptions at all; not blocking anyone.")
+            return 0
+        devices = await self.repo.list_devices(active_only=True)
+        changed = 0
+        for person in persons:
+            blocked = (person.ref_phone, person.ref_name_key) not in subscribed
+            if blocked == person.subscription_blocked:
+                continue
+            person.subscription_blocked = blocked
+            for device in devices:  # T&A deleted the face on block, so unblocking must send it again
+                await self._enqueue_upsert(person, [device], include_face=not blocked and device.protocol == zk.TA_PUSH)
+            changed += 1
+        await self.repo.commit()
+        return changed
+
+    async def sync_subscriptions(self, academy: AcademyService) -> int:
+        if not settings.BOT_URL or not await self.repo.linked_active_persons():
+            return 0  # nothing to follow: skip the bot round-trip
+        subscribed = await access_subscription.fetch_subscribed_keys(academy)
+        if subscribed is None:
+            return 0
+        return await self.apply_subscriptions(subscribed)
+
     # ---- reports
     async def presence(self, state: str | None) -> list[PresenceOut]:
         return [
@@ -344,9 +394,16 @@ class AccessService:
         direction: str | None,
         limit: int,
         offset: int,
+        granted: bool | None = None,
+        device_id: int | None = None,
     ) -> list[EventOut]:
-        rows = await self.repo.list_events(person_id, start, end, direction, limit, offset)
-        return [EventOut.model_validate(e) for e in rows]
+        rows = await self.repo.list_events(person_id, start, end, direction, limit, offset, granted, device_id)
+        out = []
+        for event, name in rows:
+            item = EventOut.model_validate(event)
+            item.person_name = name
+            out.append(item)
+        return out
 
     async def rejected_events(self, limit: int) -> list[RejectedEventOut]:
         return [RejectedEventOut.model_validate(r) for r in await self.repo.list_rejected(limit)]
@@ -379,8 +436,19 @@ class AccessService:
         return DailyOut(date=day, attendance=list(seen.values()), absentees=absentees)
 
 
+async def run_subscription_sync_now() -> None:
+    """Background task after a subscription is changed through our API: no wait for the next 2-min tick."""
+    try:
+        async with async_db.async_sessionmaker() as session:
+            changed = await AccessService(AccessCRUDRepository(session)).sync_subscriptions(AcademyService())
+            if changed:
+                loguru.logger.info(f"Access: subscription changed for {changed} person(s).")
+    except Exception:
+        loguru.logger.exception("Access subscription sync failed.")
+
+
 async def run_access_maintenance_loop() -> None:
-    """Every 5 min expire persons past valid_to; once a night (03:00 Almaty) reconcile unsynced devices."""
+    """Every 2 min: expire persons past valid_to and follow bot subscriptions. 03:00 Almaty: reconcile devices."""
     last_reconcile: datetime.date | None = None
     while True:
         try:
@@ -389,6 +457,9 @@ async def run_access_maintenance_loop() -> None:
                 expired = await service.expire_persons()
                 if expired:
                     loguru.logger.info(f"Access: {expired} person(s) expired.")
+                changed = await service.sync_subscriptions(AcademyService())
+                if changed:
+                    loguru.logger.info(f"Access: subscription changed for {changed} person(s).")
                 local = datetime.datetime.now(tz=zk.DEVICE_TZ)
                 if local.hour == _RECONCILE_HOUR and last_reconcile != local.date():
                     last_reconcile = local.date()

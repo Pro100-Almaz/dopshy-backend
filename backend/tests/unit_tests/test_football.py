@@ -1,3 +1,4 @@
+import fastapi
 import typing
 
 import pytest
@@ -263,11 +264,13 @@ async def test_football_mutations_proxy_to_academy_service() -> None:
         academy_service=FakeAcademyService(),
     )
     trial_subscribed = await set_trial_subscribed(
+        background_tasks=fastapi.BackgroundTasks(),
         trial_id=54,
         payload=SubscriptionUpdate(subscribed=True),
         academy_service=FakeAcademyService(),
     )
     student_subscribed = await set_student_subscribed(
+        background_tasks=fastapi.BackgroundTasks(),
         student_id=22,
         payload=SubscriptionUpdate(subscribed=True),
         academy_service=FakeAcademyService(),
