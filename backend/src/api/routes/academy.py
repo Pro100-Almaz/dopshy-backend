@@ -8,6 +8,7 @@ from src.api.dependencies.service import get_academy_service
 from src.models.db.account import Account
 from src.models.enums.role import Role
 from src.services.academy import AcademyService
+from src.services.access import run_subscription_sync_now
 
 router = fastapi.APIRouter(prefix="/manager", tags=["manager-academy"])
 
@@ -237,6 +238,7 @@ async def set_academy_trial_attended(
     status_code=fastapi.status.HTTP_200_OK,
 )
 async def set_academy_trial_subscribed(
+    background_tasks: fastapi.BackgroundTasks,
     trial_id: int,
     payload: SubscriptionUpdate,
     _: Account | None = fastapi.Depends(require_roles_or_manager_api_key(Role.ADMIN)),
@@ -246,6 +248,8 @@ async def set_academy_trial_subscribed(
         trial_id=trial_id,
         subscribed=payload.subscribed,
     )
+    if status_code < 300:
+        background_tasks.add_task(run_subscription_sync_now)
     return fastapi.responses.JSONResponse(status_code=status_code, content=response_payload)
 
 
@@ -255,6 +259,7 @@ async def set_academy_trial_subscribed(
     status_code=fastapi.status.HTTP_200_OK,
 )
 async def set_academy_user_subscribed(
+    background_tasks: fastapi.BackgroundTasks,
     user_id: int,
     payload: SubscriptionUpdate,
     _: Account | None = fastapi.Depends(require_roles_or_manager_api_key(Role.ADMIN)),
@@ -264,6 +269,8 @@ async def set_academy_user_subscribed(
         student_id=user_id,
         subscribed=payload.subscribed,
     )
+    if status_code < 300:
+        background_tasks.add_task(run_subscription_sync_now)
     return fastapi.responses.JSONResponse(status_code=status_code, content=response_payload)
 
 

@@ -112,6 +112,12 @@ class FakeRepo:
     async def card_exists(self, card_no):
         return any(p.card_no == card_no for p in self.persons)
 
+    async def ref_exists(self, ref_phone, ref_name_key):
+        return any((p.ref_phone, p.ref_name_key) == (ref_phone, ref_name_key) for p in self.persons)
+
+    async def linked_active_persons(self):
+        return [p for p in self.persons if p.status == "active" and p.ref_phone]
+
     async def next_pin(self, guest):
         self.next_pin_calls.append(guest)
         return 900_000_001 if guest else 1
@@ -217,6 +223,7 @@ def make_device(id=1, sn="SN1", direction="IN", protocol=zk.ACCESS_PUSH, active=
 
 
 def make_person(id=1, pin=100245, status="active", **kw) -> AccessPerson:
+    kw.setdefault("subscription_blocked", False)  # server default in the DB
     return AccessPerson(id=id, pin=pin, name="Ali", person_type="student", status=status, **kw)
 
 
@@ -1105,12 +1112,17 @@ def test_migration_revision_chain():
 def test_migration_history_has_single_head_and_single_root():
     versions = _versions()
     heads = set(versions) - {d for d in versions.values() if d}
-    assert heads == {"e5c3a9b71d24"}
+    assert heads == {"b7d2e4f6a813"}
     assert [r for r, d in versions.items() if d is None] == ["7b8e1bbfdf3f"]
 
 
+FOLLOW_UP_MIGRATIONS = ("2026_12_04_1000-b7d2e4f6a813_access_subscription.py",)
+
+
 def _recorded_migration():
-    """Run upgrade() against a recording stand-in for alembic.op; returns tables, indexes and drops."""
+    """Run every access upgrade() against a recording stand-in for alembic.op; returns tables, indexes and drops."""
+    import importlib.util
+
     module = _load_migration()
     tables: dict[str, list] = {}
     indexes: list[tuple] = []
@@ -1128,9 +1140,27 @@ def _recorded_migration():
         def drop_index(self, name, table_name):
             drops.append(name)
 
+        def add_column(self, table, column):
+            tables[table].append(column)
+
+        def create_unique_constraint(self, name, table, cols):
+            tables[table].append(sqlalchemy.UniqueConstraint(*cols, name=name))
+
+        def drop_column(self, table, name):
+            drops.append(f"{table}.{name}")
+
+        def drop_constraint(self, name, table, type_=None):
+            drops.append(name)
+
     drops: list[str] = []
     module.op = Op()
     module.upgrade()
+    for filename in FOLLOW_UP_MIGRATIONS:
+        spec = importlib.util.spec_from_file_location(filename, MIGRATION.parent / filename)
+        follow_up = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+        spec.loader.exec_module(follow_up)  # type: ignore[union-attr]
+        follow_up.op = module.op
+        follow_up.upgrade()
     return module, tables, indexes, drops
 
 
@@ -1486,3 +1516,323 @@ async def test_expiry_runs_when_lock_acquired(repo, access):
     repo.devices.append(make_device(1))
     repo.persons.append(make_person(valid_to=utc_now() - datetime.timedelta(days=1)))
     assert await access.expire_persons() == 1
+
+
+# ---- raw wire logging (ICLOCK_DEBUG_LOG)
+def test_redact_wire_hides_biometric_values_and_caps_length():
+    line = "C:7:DATA UPDATE biophoto PIN=5\tType=9\tSize=8\tContent=QUJDREVGR0g=\tFormat=0\tUrl=\tTmp=xyz"
+    out = iclock_routes.redact_wire(line)
+    assert "QUJDREVGR0g=" not in out and "xyz" not in out
+    assert "PIN=5" in out and "Content=<redacted 12B>" in out
+    long = iclock_routes.redact_wire("a" * 5000)
+    assert len(long) < 4100 and "1000 more chars" in long
+
+
+async def _capture_wire_logs(monkeypatch, repo, path):
+    monkeypatch.setattr(iclock_routes.settings, "ICLOCK_DEBUG_LOG", True)
+    lines: list[str] = []
+    sink = loguru.logger.add(lambda m: lines.append(str(m)), format="{message}")
+    try:
+        response = await _get(_iclock_app(repo), path)
+    finally:
+        loguru.logger.remove(sink)
+    return response, "\n".join(lines)
+
+
+async def test_wire_log_records_rejected_unknown_sn_request(monkeypatch, repo):
+    response, logs = await _capture_wire_logs(monkeypatch, repo, "/iclock/cdata?SN=NEWDEV&options=all&pushver=3.1.2")
+    assert response.status_code == 401
+    assert "SN=NEWDEV&options=all&pushver=3.1.2" in logs and "<< 401" in logs
+
+
+async def test_wire_log_records_response_body(monkeypatch, repo):
+    repo.devices.append(make_device(1, "GOOD"))
+    response, logs = await _capture_wire_logs(monkeypatch, repo, "/iclock/ping?SN=GOOD")
+    assert response.text == "OK" and "<< 200\nOK" in logs
+
+
+async def test_wire_log_is_silent_when_disabled(monkeypatch, repo):
+    monkeypatch.setattr(iclock_routes.settings, "ICLOCK_DEBUG_LOG", False)
+    lines: list[str] = []
+    sink = loguru.logger.add(lambda m: lines.append(str(m)), format="{message}")
+    try:
+        await _get(_iclock_app(repo), "/iclock/ping?SN=NOPE")
+    finally:
+        loguru.logger.remove(sink)
+    assert not any("iclock wire" in line for line in lines)
+
+
+# ---- subscription sync (bot is the source of truth)
+from src.services import access_subscription  # noqa: E402
+
+PHONE, CHILD = "77011234567", "Айдан Серікұлы"
+
+
+class FakeAcademy:
+    def __init__(self, by_sport=None, fail=None):
+        self.by_sport = by_sport or {}
+        self.fail = fail
+        self.calls: list[tuple] = []
+
+    async def list_sport_students(self, sport, subscribed=None):
+        self.calls.append((sport, subscribed))
+        if sport == self.fail:
+            raise fastapi.HTTPException(status_code=502, detail="Failed to reach the bot service.")
+        return 200, {"ok": True, "data": {"students": self.by_sport.get(sport, [])}}
+
+
+def bot_student(phone=PHONE, name=CHILD, subscribed=True):
+    return {"parent_phone": phone, "child_name": name, "subscribed": subscribed}
+
+
+def linked_person(id=1, pin=100245, blocked=False, phone=PHONE, name=CHILD):
+    return make_person(
+        id=id, pin=pin, ref_phone=phone, ref_name_key=access_subscription.name_key(name), subscription_blocked=blocked
+    )
+
+
+def test_ref_key_normalizes_phone_and_name():
+    assert access_subscription.ref_key("8 (701) 123-45-67", "  АЙДАН   Серікұлы ") == (PHONE, "айдан серікұлы")
+    assert access_subscription.name_key("Алёна") == access_subscription.name_key("алена")
+
+
+async def test_fetch_keys_any_sport_counts_and_ignores_unsubscribed():
+    academy = FakeAcademy(
+        {"football": [bot_student(subscribed=False)], "boxing": [bot_student(), bot_student(name="Other", subscribed=False)]}
+    )
+    keys = await access_subscription.fetch_subscribed_keys(academy)  # type: ignore[arg-type]
+    assert keys == {access_subscription.ref_key(PHONE, CHILD)}
+    assert ("football", True) in academy.calls and ("boxing", True) in academy.calls
+
+
+async def test_fetch_keys_returns_none_when_any_sport_fails():
+    academy = FakeAcademy({"football": [bot_student()]}, fail="boxing")
+    assert await access_subscription.fetch_subscribed_keys(academy) is None  # type: ignore[arg-type]
+
+
+async def test_fetch_keys_rejects_malformed_reply():
+    class Bad(FakeAcademy):
+        async def list_sport_students(self, sport, subscribed=None):
+            return 200, {"ok": True, "data": []}
+
+    assert await access_subscription.fetch_subscribed_keys(Bad()) is None  # type: ignore[arg-type]
+
+
+async def test_unsubscribed_person_is_blocked_with_past_endtime_on_access_push(repo, access):
+    repo.devices.append(make_device(1))
+    repo.persons.append(linked_person())
+    repo.persons.append(linked_person(id=2, pin=2, name="Paid"))
+    assert await access.apply_subscriptions({access_subscription.ref_key(PHONE, "Paid")}) == 1
+    assert repo.persons[0].subscription_blocked is True and repo.persons[1].subscription_blocked is False
+    user = next(c for c in repo.commands if c.kind == "user_upsert")
+    assert f"EndTime={zk.encode_zk_time(zk.BLOCKED_VALID_TO)}\t" in user.payload and "StartTime=0\t" in user.payload
+    assert zk.encode_zk_time(zk.BLOCKED_VALID_TO) > 0  # 0 would mean "no limit"
+    assert "face_upsert" not in kinds(repo, 1) and "user_delete" not in kinds(repo, 1)
+
+
+async def test_blocked_person_is_deleted_on_ta_and_restored_with_face(repo, access, photo_dir):
+    photo_crypto.write_encrypted(photo_dir / "p.jpg", JPEG)
+    repo.devices.append(make_device(1, protocol=zk.TA_PUSH))
+    repo.persons.append(linked_person())
+    repo.persons[0].face_photo_url = str(photo_dir / "p.jpg")
+    key = access_subscription.ref_key(PHONE, CHILD)
+    repo.persons.append(linked_person(id=2, pin=2, name="Keeps the bot non-empty"))
+    other = access_subscription.ref_key(PHONE, "Keeps the bot non-empty")
+
+    await access.apply_subscriptions({other})
+    assert kinds(repo, 1) == ["face_delete", "user_delete"]
+
+    repo.commands.clear()
+    await access.apply_subscriptions({key, other})
+    assert kinds(repo, 1) == ["user_upsert", "face_upsert"]
+
+
+async def test_resubscribed_access_push_person_gets_user_only(repo, access):
+    repo.devices.append(make_device(1))
+    repo.persons.append(linked_person(blocked=True))
+    assert await access.apply_subscriptions({access_subscription.ref_key(PHONE, CHILD)}) == 1
+    user = next(c for c in repo.commands if c.kind == "user_upsert")
+    assert "EndTime=0\t" in user.payload and "face_upsert" not in kinds(repo, 1)
+
+
+async def test_unchanged_status_enqueues_nothing(repo, access):
+    repo.devices.append(make_device(1))
+    repo.persons.append(linked_person())
+    assert await access.apply_subscriptions({access_subscription.ref_key(PHONE, CHILD)}) == 0
+    assert repo.commands == []
+
+
+async def test_empty_bot_answer_never_blocks_everyone(repo, access):
+    repo.devices.append(make_device(1))
+    repo.persons.append(linked_person())
+    assert await access.apply_subscriptions(set()) == 0
+    assert repo.persons[0].subscription_blocked is False and repo.commands == []
+
+
+async def test_subscription_sync_respects_advisory_lock(repo, access):
+    repo.lock_free = False
+    repo.persons.append(linked_person())
+    assert await access.apply_subscriptions({("x", "y")}) == 0 and repo.persons[0].subscription_blocked is False
+
+
+async def test_bot_outage_changes_nothing(repo, access, monkeypatch):
+    monkeypatch.setattr(access_service_module.settings, "BOT_URL", "http://bot")
+    repo.devices.append(make_device(1))
+    repo.persons.append(linked_person())
+    assert await access.sync_subscriptions(FakeAcademy(fail="football")) == 0  # type: ignore[arg-type]
+    assert repo.persons[0].subscription_blocked is False and repo.commands == []
+
+
+async def test_sync_skips_bot_when_nobody_is_linked(repo, access, monkeypatch):
+    monkeypatch.setattr(access_service_module.settings, "BOT_URL", "http://bot")
+    repo.persons.append(make_person())
+    academy = FakeAcademy()
+    assert await access.sync_subscriptions(academy) == 0  # type: ignore[arg-type]
+    assert academy.calls == []
+
+
+async def test_create_linked_person_starts_blocked_and_rejects_duplicate_link(repo, access):
+    repo.devices.append(make_device(1))
+    out = await access.create_person(PersonIn(person_type="student", name=CHILD, ref_phone="87011234567"))
+    person = repo.persons[0]
+    assert (person.ref_phone, person.ref_name_key) == access_subscription.ref_key(PHONE, CHILD)
+    assert out.subscription_blocked is True and out.ref_phone == PHONE
+    with pytest.raises(fastapi.HTTPException) as exc:
+        await access.create_person(PersonIn(person_type="student", name="  айдан серікұлы", ref_phone=PHONE))
+    assert exc.value.status_code == 409
+
+
+async def test_create_unlinked_person_is_not_blocked(repo, access):
+    out = await access.create_person(PersonIn(person_type="student", name="Ali"))
+    assert out.subscription_blocked is False and out.ref_phone is None
+
+
+async def test_subscribed_route_triggers_immediate_sync(monkeypatch):
+    from src.api.dependencies.service import get_academy_service
+    from src.api.routes import boxing as boxing_routes
+
+    ran: list[bool] = []
+
+    async def fake_sync():
+        ran.append(True)
+
+    class Academy:
+        async def set_sport_student_subscribed(self, sport, student_id, subscribed):
+            return 200, {"ok": True}
+
+    monkeypatch.setattr(boxing_routes, "run_subscription_sync_now", fake_sync)
+    monkeypatch.setenv("X_SERVICE_TOKEN", "svc-test-key")
+    app = initialize_backend_application()
+    app.dependency_overrides[get_academy_service] = lambda: Academy()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+        url, body, key = "/api/boxing/students/1/subscribed", {"subscribed": False}, {"X-API-Key": "svc-test-key"}
+        response = await client.patch(url, json=body, headers=key)
+        assert response.status_code == 200 and ran == [True]
+
+        Academy.set_sport_student_subscribed = lambda self, **kw: _async((404, {"ok": False}))  # type: ignore
+        await client.patch(url, json=body, headers=key)
+    assert ran == [True]  # a failed bot update does not trigger a sync
+
+
+async def _async(value):
+    return value
+
+
+# ---- deny reasons (admin sees why the turnstile did not open)
+def qr_rtlog(card_no, event=27, pin=0) -> str:
+    return (
+        f"time=2026-12-01 08:20:00\tpin={pin}\tcardno={card_no}\teventaddr=1\tevent={event}\tinoutstatus=0"
+        "\tverifytype=4\tindex=2"
+    )
+
+
+async def _reason(repo, iclock, line) -> str | None:
+    await iclock.ingest(make_device(), "rtlog", line)
+    return repo.event_rows[-1]["deny_reason"]
+
+
+async def test_granted_event_has_no_deny_reason(repo, iclock):
+    repo.persons.append(make_person())
+    assert await _reason(repo, iclock, rtlog()) is None
+
+
+async def test_blocked_subscription_wins_over_device_code(repo, iclock):
+    repo.persons.append(linked_person(blocked=True))
+    assert await _reason(repo, iclock, rtlog(event=29)) == zk.DENY_SUBSCRIPTION_BLOCKED
+
+
+async def test_unknown_face_is_not_recognized_and_unknown_qr_is_invalid(repo, iclock):
+    assert await _reason(repo, iclock, rtlog(pin=0, event=27)) == zk.DENY_NOT_RECOGNIZED
+    assert await _reason(repo, iclock, qr_rtlog(card_no=1234567890)) == zk.DENY_QR_INVALID
+
+
+async def test_expired_and_revoked_people(repo, iclock):
+    past = datetime.datetime(2026, 11, 1, tzinfo=datetime.timezone.utc)
+    repo.persons.append(make_person(valid_to=past))
+    repo.persons.append(make_person(id=2, pin=7, status="revoked"))
+    assert await _reason(repo, iclock, rtlog(event=29)) == zk.DENY_EXPIRED
+    assert await _reason(repo, iclock, rtlog(time="08:15:00", pin=7, event=23)) == zk.DENY_REVOKED
+
+
+async def test_unexplained_refusal_falls_back_to_device_code(repo, iclock):
+    repo.persons.append(make_person())
+    assert await _reason(repo, iclock, rtlog(event=27)) == zk.DENY_NOT_RECOGNIZED  # device code map
+    assert await _reason(repo, iclock, rtlog(time="08:16:00", event=41)) == zk.DENY_DEVICE
+
+
+def test_rtlog_parser_reads_card_number():
+    assert zk.parse_rtlog_line(qr_rtlog(card_no=1234567890)).card_no == 1234567890  # type: ignore[union-attr]
+    assert zk.parse_rtlog_line(rtlog()).card_no == 0  # type: ignore[union-attr]
+
+
+async def test_events_route_passes_refusal_filters(monkeypatch):
+    from src.models.db.account import Account
+
+    seen: dict = {}
+
+    class Svc:
+        async def events(self, *args):
+            seen["args"] = args
+            return []
+
+    app = initialize_backend_application()
+    app.dependency_overrides[get_current_user] = lambda: Account(role=Role.MANAGER, username="u", email="e@e.kz")
+    app.dependency_overrides[get_access_service] = lambda: Svc()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+        assert (await client.get("/api/access/events?granted=false&device_id=2")).status_code == 200
+    assert seen["args"][-2:] == (False, 2)
+
+
+# ---- handshake shape (checked against open-source servers verified on real firmware)
+def test_config_never_advertises_an_encrypting_protocol_version():
+    for block in (zk.access_config_block("abc"), zk.access_push_block("abc")):
+        versions = re.findall(r"Push(?:ProtVer|Version)=(\S+)", block)
+        assert versions and all(tuple(map(int, v.split("."))) < (3, 1, 1) for v in versions)
+
+
+def test_unregistered_device_gets_plain_ok_so_it_registers():
+    assert zk.access_config_block(None) == "OK" and zk.access_push_block(None) == "OK"
+
+
+def test_registered_init_reply_and_stable_session():
+    block = zk.access_config_block("Uy47fxftP3")
+    assert block.startswith("registry=ok\nRegistryCode=Uy47fxftP3\n")
+    assert re.search(r"SessionID=(\w+)", block).group(1) == re.search(  # type: ignore[union-attr]
+        r"SessionID=(\w+)", zk.access_push_block("Uy47fxftP3")
+    ).group(1)
+
+
+async def test_tabledata_is_acked_with_table_and_count(repo, iclock):
+    body = "user uid=1\tcardno=\tpin=5\n\nuser uid=2\tcardno=\tpin=6\n"
+    assert await iclock.ingest(make_device(), "tabledata", body, tablename="user") == "user=2"
+    assert await iclock.ingest(make_device(), "rtstate", "door=1") == "OK"
+
+
+async def test_push_route_accepts_get_and_post(repo):
+    repo.devices.append(make_device(1, "GOOD"))
+    repo.devices[0].registry_code = "Uy47fxftP3"
+    app = _iclock_app(repo)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for method in ("get", "post"):
+            response = await client.request(method, "/iclock/push?SN=GOOD")
+            assert response.status_code == 200 and "PushVersion=3.0.1" in response.text

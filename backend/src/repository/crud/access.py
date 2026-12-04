@@ -79,6 +79,23 @@ class AccessCRUDRepository(BaseCRUDRepository):
     async def pin_exists(self, pin: int) -> bool:
         return await self.get_person_by_pin(pin) is not None
 
+    async def ref_exists(self, ref_phone: str, ref_name_key: str) -> bool:
+        result = await self.async_session.execute(
+            sqlalchemy.select(AccessPerson.id).where(
+                AccessPerson.ref_phone == ref_phone, AccessPerson.ref_name_key == ref_name_key
+            )
+        )
+        return result.first() is not None
+
+    async def linked_active_persons(self) -> list[AccessPerson]:
+        """Active persons whose access follows a bot subscription."""
+        result = await self.async_session.execute(
+            sqlalchemy.select(AccessPerson)
+            .where(AccessPerson.status == "active", AccessPerson.ref_phone.is_not(None))
+            .order_by(AccessPerson.id)
+        )
+        return list(result.scalars())
+
     async def card_exists(self, card_no: int) -> bool:
         result = await self.async_session.execute(
             sqlalchemy.select(AccessPerson.id).where(AccessPerson.card_no == card_no)
@@ -307,8 +324,21 @@ class AccessCRUDRepository(BaseCRUDRepository):
         direction: str | None,
         limit: int,
         offset: int,
-    ) -> list[AccessEvent]:
-        query = sqlalchemy.select(AccessEvent).order_by(AccessEvent.event_time.desc()).limit(limit).offset(offset)
+        granted: bool | None = None,
+        device_id: int | None = None,
+    ) -> list[tuple[AccessEvent, str | None]]:
+        """(event, person name) newest first."""
+        query = (
+            sqlalchemy.select(AccessEvent, AccessPerson.name)
+            .outerjoin(AccessPerson, AccessPerson.id == AccessEvent.person_id)
+            .order_by(AccessEvent.event_time.desc(), AccessEvent.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        if granted is not None:
+            query = query.where(AccessEvent.granted.is_(granted))
+        if device_id is not None:
+            query = query.where(AccessEvent.device_id == device_id)
         if person_id is not None:
             query = query.where(AccessEvent.person_id == person_id)
         if start is not None:
@@ -317,7 +347,7 @@ class AccessCRUDRepository(BaseCRUDRepository):
             query = query.where(AccessEvent.event_time < end)
         if direction:
             query = query.where(AccessEvent.direction == direction)
-        return list((await self.async_session.execute(query)).scalars())
+        return [(event, name) for event, name in await self.async_session.execute(query)]
 
     async def granted_events_between(self, start: datetime.datetime, end: datetime.datetime) -> list[AccessEvent]:
         result = await self.async_session.execute(

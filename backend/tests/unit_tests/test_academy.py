@@ -358,11 +358,13 @@ async def test_academy_manager_routes_proxy_to_service() -> None:
         academy_service=service,
     )
     trial_subscribed = await set_academy_trial_subscribed(
+        background_tasks=fastapi.BackgroundTasks(),
         trial_id=44,
         payload=SubscriptionUpdate(subscribed=True),
         academy_service=service,
     )
     user_subscribed = await set_academy_user_subscribed(
+        background_tasks=fastapi.BackgroundTasks(),
         user_id=12,
         payload=SubscriptionUpdate(subscribed=True),
         academy_service=service,

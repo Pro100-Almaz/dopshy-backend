@@ -45,10 +45,13 @@ async def events(
     from_: datetime.datetime | None = fastapi.Query(default=None, alias="from"),
     to: datetime.datetime | None = None,
     direction: Direction | None = None,
+    granted: bool | None = None,
+    device_id: int | None = None,
     limit: int = fastapi.Query(default=100, ge=1, le=1000),
     offset: int = fastapi.Query(default=0, ge=0),
 ) -> list[EventOut]:
-    return await service.events(person_id, from_, to, direction, limit, offset)
+    """Pass feed, newest first. ``granted=false`` lists refusals with ``deny_reason`` for the admin screen."""
+    return await service.events(person_id, from_, to, direction, limit, offset, granted, device_id)
 
 
 @router.get("/rejected-events", response_model=list[RejectedEventOut], dependencies=_admin)

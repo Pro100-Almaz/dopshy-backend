@@ -73,6 +73,8 @@ class BackendBaseSettings(BaseSettings):
     # Face-ID terminals (/iclock/*): comma-separated IPs/CIDRs allowed to call the PUSH endpoints.
     # Empty = allow all (a WARNING is logged at startup).
     ICLOCK_ALLOWED_IPS: str = decouple.config("ICLOCK_ALLOWED_IPS", cast=str, default="")  # type: ignore
+    # Log every raw /iclock request and response (biometric fields redacted). For protocol bring-up only.
+    ICLOCK_DEBUG_LOG: bool = decouple.config("ICLOCK_DEBUG_LOG", cast=bool, default=False)  # type: ignore
     # Fernet key that encrypts stored face photos; photo upload is refused (503) while unset.
     ACCESS_PHOTO_KEY: str = decouple.config("ACCESS_PHOTO_KEY", cast=str, default="")  # type: ignore
 
