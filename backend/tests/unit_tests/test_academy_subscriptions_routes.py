@@ -103,23 +103,62 @@ async def test_boxing_manager_forbidden_on_football(bot: FakeBot) -> None:
     assert bot.calls == []
 
 
-async def test_confirm_payment_admin_only_and_rejects_api_key(bot: FakeBot) -> None:
+async def test_confirm_payment_admin_and_sport_manager_jwt_only(bot: FakeBot) -> None:
     path = "/api/football/subscriptions/9/confirm-payment"
-    assert (await call(bot, "POST", path, "fm_terms")).status_code == 403
+    assert (await call(bot, "POST", path, "bm")).status_code == 403
     assert (await call(bot, "POST", path, "key")).status_code in (401, 403)
-    assert bot.calls == []
-
-    response = await call(bot, "POST", path, "admin")
-
-    assert response.status_code == 200
+    # A Bearer token wins over the API key: the actor is the manager, never the key.
+    both = await call(bot, "POST", path, "fm", headers={"X-API-Key": API_KEY}, json={"payment_method": "cash"})
+    assert both.status_code == 200
     assert bot.calls == [
         {
             "method": "POST",
             "path": "/api/football/subscriptions/9/confirm-payment",
-            "json": {"actor": {"email": "admin", "name": "Admin"}, "actor_is_admin": True},
+            "json": {"payment_method": "cash", "actor": {"email": "fm", "name": "Zarina"}, "actor_is_admin": False},
             "params": None,
         }
     ]
+
+    assert (await call(bot, "POST", path, "admin")).status_code == 200
+    assert bot.calls[1]["json"] == {"actor": {"email": "admin", "name": "Admin"}, "actor_is_admin": True}
+
+
+async def test_cancel_stays_admin_only(bot: FakeBot) -> None:
+    path = "/api/football/subscriptions/9/cancel"
+    assert (await call(bot, "POST", path, "fm", json={"reason": "x"})).status_code == 403
+    assert bot.calls == []
+
+
+async def test_payments_log_admin_and_sport_manager(bot: FakeBot) -> None:
+    path = "/api/football/payments-log?date=2027-01-14"
+    assert (await call(bot, "GET", path, "bm")).status_code == 403
+    assert (await call(bot, "GET", path, "key")).status_code in (401, 403)
+    assert (await call(bot, "GET", path)).status_code in (401, 403)
+    assert bot.calls == []
+    for who in ("fm", "admin"):
+        assert (await call(bot, "GET", path, who)).status_code == 200
+    assert bot.calls[0] == {
+        "method": "GET",
+        "path": "/api/football/payments-log",
+        "json": None,
+        "params": {"date": "2027-01-14"},
+    }
+
+
+async def test_pending_queue_readable_by_sport_manager(bot: FakeBot) -> None:
+    response = await call(bot, "GET", "/api/football/subscriptions?status=pending_payment", "fm")
+    assert response.status_code == 200
+    assert bot.calls[0]["params"] == {"status": "pending_payment"}
+    assert (await call(bot, "GET", "/api/football/subscriptions?status=pending_payment", "bm")).status_code == 403
+
+
+async def test_non_admin_dates_stripped_before_proxy(bot: FakeBot) -> None:
+    dated = {**SUB_BODY, "end_date": "2027-03-01", "start_date_reason": "x"}
+    for path in ("/api/football/subscriptions", "/api/football/subscriptions/quote"):
+        await call(bot, "POST", path, "fm", json=dated)
+        assert not {"start_date", "end_date", "start_date_reason"} & set(bot.calls[-1]["json"]), path
+        await call(bot, "POST", path, "admin", json=dated)
+        assert bot.calls[-1]["json"]["start_date"] == "2027-01-10" and bot.calls[-1]["json"]["end_date"]
 
 
 async def test_terms_reject_api_key_and_other_sport_manager(bot: FakeBot) -> None:

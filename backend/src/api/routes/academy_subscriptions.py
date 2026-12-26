@@ -59,6 +59,9 @@ async def _json_object(request: fastapi.Request) -> dict[str, typing.Any] | None
     return body if isinstance(body, dict) else None
 
 
+_ADMIN_ONLY_DATES = ("start_date", "end_date", "start_date_reason")
+
+
 def build_router(sport: Sport) -> fastapi.APIRouter:
     router = fastapi.APIRouter(prefix=f"/{sport}", tags=[sport])
     base: Auth = require_roles_or_manager_api_key(Role.ADMIN, SPORT_MANAGER_ROLES[sport], prefer_jwt=True)
@@ -91,6 +94,10 @@ def build_router(sport: Sport) -> fastapi.APIRouter:
                 and not _is_admin(account)
             ):
                 return _forbidden("Only an admin can set a custom discount.", "custom_discount_amount")
+            if path in ("/subscriptions", "/subscriptions/quote") and not _is_admin(account):
+                # The term counts from the payment date (spec §5.2); only an admin may set the start.
+                for key in _ADMIN_ONLY_DATES:
+                    body.pop(key, None)
             return _respond(*await academy_service.proxy(method, target, json=with_actor(body, account)))
 
         router.add_api_route(path, endpoint, methods=[method], name=f"{sport}:{method.lower()}:{path}")
@@ -106,7 +113,9 @@ def build_router(sport: Sport) -> fastapi.APIRouter:
     add("GET", "/subscriptions", base)
     add("GET", "/students/{id:int}/subscriptions", base)
     add("POST", "/trials/{id:int}/student", base)
-    add("POST", "/subscriptions/{id:int}/confirm-payment", admin)
+    # The manager takes the cash/terminal payment and enters it; the admin checks the day's log (spec §5.2, §6).
+    add("POST", "/subscriptions/{id:int}/confirm-payment", terms)
+    add("GET", "/payments-log", terms)
     add("POST", "/subscriptions/{id:int}/cancel", admin)
     for action in ("extend", "freeze"):
         add("POST", "/subscriptions/{id:int}/" + action, terms)

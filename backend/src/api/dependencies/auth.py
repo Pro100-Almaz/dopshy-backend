@@ -137,7 +137,7 @@ SPORT_MANAGER_ROLES = {"football": Role.FOOTBALL_MANAGER, "boxing": Role.BOXING_
 
 
 def require_subscription_terms(sport: str) -> typing.Callable[..., typing.Awaitable[Account]]:
-    """Extend/freeze: admins and the sport's manager (owner decision: no per-manager flag; audit via history). JWT only."""
+    """Extend/freeze/confirm-payment/payments-log: admins and the sport's manager (audit via history). JWT only."""
     manager_role = SPORT_MANAGER_ROLES[sport].value
 
     async def _check(current_user: Account = fastapi.Depends(get_current_user)) -> Account:

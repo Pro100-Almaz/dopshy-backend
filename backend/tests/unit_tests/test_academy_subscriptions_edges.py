@@ -210,6 +210,7 @@ def test_every_spec_row_registered_for_both_sports() -> None:
         ("GET", "/students/{id}/subscriptions"),
         ("POST", "/trials/{id}/student"),
         ("POST", "/subscriptions/{id}/confirm-payment"),
+        ("GET", "/payments-log"),
         ("POST", "/subscriptions/{id}/cancel"),
         ("POST", "/subscriptions/{id}/extend"),
         ("POST", "/subscriptions/{id}/freeze"),
