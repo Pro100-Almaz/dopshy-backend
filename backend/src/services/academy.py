@@ -5,19 +5,31 @@ import fastapi
 import httpx
 
 from src.config.manager import settings
+from src.models.db.account import Account
+from src.models.enums.role import Role
+
+ADMIN_ROLES = {Role.ADMIN.value, Role.SUPER_ADMIN.value}
+
+
+def actor_from(account: Account | None) -> dict[str, str]:
+    if account is None:
+        return {"email": "service", "name": "API key"}
+    return {"email": account.email, "name": account.username}
+
+
+def with_actor(body: dict[str, typing.Any], account: Account | None) -> dict[str, typing.Any]:
+    """Copy of `body` with server-side `actor`/`actor_is_admin`; client-sent values are dropped."""
+    out = {k: v for k, v in body.items() if k not in ("actor", "actor_is_admin")}
+    out["actor"] = actor_from(account)
+    out["actor_is_admin"] = account is not None and account.role in ADMIN_ROLES
+    return out
 
 
 class AcademyService:
     def _overrides(self, method_name: str) -> bool:
         return getattr(type(self), method_name) is not getattr(AcademyService, method_name)
 
-    async def _request(
-        self,
-        method: str,
-        path: str,
-        json: typing.Any | None = None,
-        params: dict[str, typing.Any] | None = None,
-    ) -> tuple[int, typing.Any]:
+    async def _send(self, method: str, path: str, **kwargs: typing.Any) -> httpx.Response:
         base_url = settings.BOT_URL
         if not base_url:
             raise fastapi.HTTPException(
@@ -33,20 +45,12 @@ class AcademyService:
 
         async with httpx.AsyncClient(timeout=10.0) as client:
             try:
-                response = await client.request(method, url, headers=headers, json=json, params=params)
+                response = await client.request(method, url, headers=headers, **kwargs)
             except httpx.HTTPError as exc:
                 raise fastapi.HTTPException(
                     status_code=fastapi.status.HTTP_502_BAD_GATEWAY,
                     detail="Failed to reach the bot service.",
                 ) from exc
-
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise fastapi.HTTPException(
-                status_code=fastapi.status.HTTP_502_BAD_GATEWAY,
-                detail="Bot service returned a non-JSON response.",
-            ) from exc
 
         if response.status_code in (
             fastapi.status.HTTP_401_UNAUTHORIZED,
@@ -56,8 +60,41 @@ class AcademyService:
                 status_code=fastapi.status.HTTP_502_BAD_GATEWAY,
                 detail="Bot service authentication failed. Check MANAGER_API_KEY between backend and bot.",
             )
+        return response
 
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        json: typing.Any | None = None,
+        params: dict[str, typing.Any] | None = None,
+    ) -> tuple[int, typing.Any]:
+        response = await self._send(method, path, json=json, params=params)
+        if not response.content:
+            return response.status_code, None
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise fastapi.HTTPException(
+                status_code=fastapi.status.HTTP_502_BAD_GATEWAY,
+                detail="Bot service returned a non-JSON response.",
+            ) from exc
         return response.status_code, payload
+
+    async def proxy(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: typing.Any | None = None,
+        params: dict[str, typing.Any] | None = None,
+    ) -> tuple[int, typing.Any]:
+        return await self._request(method, path, json=json, params=params)
+
+    async def proxy_bytes(self, path: str) -> tuple[int, bytes, dict[str, str]]:
+        response = await self._send("GET", path)
+        passed = {k: v for k, v in response.headers.items() if k in ("content-type", "content-disposition")}
+        return response.status_code, response.content, passed
 
     async def list_groups(self) -> tuple[int, typing.Any]:
         return await self._request("GET", "/api/manager/academy_groups")
