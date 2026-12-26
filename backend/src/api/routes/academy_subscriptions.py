@@ -85,7 +85,11 @@ def build_router(sport: Sport) -> fastapi.APIRouter:
             body = await _json_object(request)
             if body is None:
                 return _invalid_body()
-            if path == "/subscriptions" and body.get("custom_discount_amount") is not None and not _is_admin(account):
+            if (
+                path in ("/subscriptions", "/subscriptions/quote")
+                and body.get("custom_discount_amount") is not None
+                and not _is_admin(account)
+            ):
                 return _forbidden("Only an admin can set a custom discount.")
             return _respond(*await academy_service.proxy(method, target, json=with_actor(body, account)))
 

@@ -36,7 +36,7 @@ class AccountInLogin(BaseSchemaModel):
 
 
 class AccountPermissions(BaseSchemaModel):
-    can_manage_subscription_terms: bool = False
+    can_manage_subscription_terms: bool
 
 
 class AccountWithToken(BaseSchemaModel):

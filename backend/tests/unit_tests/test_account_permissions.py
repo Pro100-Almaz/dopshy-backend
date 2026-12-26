@@ -3,6 +3,7 @@ import typing
 
 import fastapi
 import httpx
+import pytest
 
 from src.api.dependencies.auth import get_current_user
 from src.api.dependencies.service import get_account_service
@@ -90,6 +91,19 @@ async def test_admin_toggles_permission() -> None:
 
     assert response.status_code == 200
     assert response.json()["authorizedAccount"]["permissions"] == {"canManageSubscriptionTerms": True}
+    assert manager.can_manage_subscription_terms is True
+
+
+@pytest.mark.parametrize("payload", [{}, {"canManageSubscriptionTerm": False}])
+async def test_permissions_body_missing_field_rejected(payload: dict[str, bool]) -> None:
+    admin = make_account(Role.ADMIN, account_id=1)
+    manager = make_account(Role.FOOTBALL_MANAGER, account_id=2)
+    manager.can_manage_subscription_terms = True
+    app = build_app(FakeAccountRepo([admin, manager]), current=admin)
+
+    response = await call(app, "PATCH", "/accounts/2/permissions", json=payload)
+
+    assert response.status_code == 422
     assert manager.can_manage_subscription_terms is True
 
 

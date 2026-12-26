@@ -63,10 +63,11 @@ async def test_inactive_manager_with_permission_rejected(sa_bot: FakeBot) -> Non
 @pytest.mark.parametrize("amount", [0, "5000", -1])
 async def test_manager_any_custom_discount_value_forbidden(bot: FakeBot, amount: typing.Any) -> None:
     body = {**SUB_BODY, "custom_discount_amount": amount}
-    for who in ("fm", "fm_terms", "key"):
-        response = await call(bot, "POST", "/api/football/subscriptions", who, json=body)
-        assert response.status_code == 403, who
-        assert response.json()["code"] == "FORBIDDEN"
+    for path in ("/api/football/subscriptions", "/api/football/subscriptions/quote"):
+        for who in ("fm", "fm_terms", "key"):
+            response = await call(bot, "POST", path, who, json=body)
+            assert response.status_code == 403, (path, who)
+            assert response.json()["code"] == "FORBIDDEN"
     assert bot.calls == []
 
 
