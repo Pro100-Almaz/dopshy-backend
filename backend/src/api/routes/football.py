@@ -187,7 +187,9 @@ async def create_football_student(
 async def update_football_student(
     student_id: int,
     payload: dict[str, typing.Any] = fastapi.Body(default_factory=dict),
-    account: Account | None = fastapi.Depends(require_roles_or_manager_api_key(Role.ADMIN, Role.FOOTBALL_MANAGER)),
+    account: Account | None = fastapi.Depends(
+        require_roles_or_manager_api_key(Role.ADMIN, Role.FOOTBALL_MANAGER, prefer_jwt=True)
+    ),
     academy_service: AcademyService = fastapi.Depends(get_academy_service),
 ) -> fastapi.responses.JSONResponse:
     if not payload:

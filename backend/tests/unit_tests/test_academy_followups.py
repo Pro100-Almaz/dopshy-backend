@@ -30,6 +30,17 @@ async def test_jwt_wins_over_api_key_on_academy_routes(bot: FakeBot) -> None:
     assert len(bot.calls) == 1
 
 
+@pytest.mark.parametrize("sport, who, name", [("football", "fm", "Zarina"), ("boxing", "bm", "Boxer")])
+async def test_jwt_wins_over_api_key_on_student_patch(bot: FakeBot, sport: str, who: str, name: str) -> None:
+    response = await call(
+        bot, "PATCH", f"/api/{sport}/students/5", who, json={"child_name": "X"}, headers={"X-API-Key": API_KEY}
+    )
+
+    assert response.status_code == 200
+    assert bot.calls[0]["path"] == f"/api/{sport}/students/5"
+    assert bot.calls[0]["json"]["actor"] == {"email": who, "name": name}
+
+
 async def test_api_key_alone_still_works_on_base_rows(bot: FakeBot) -> None:
     response = await call(bot, "GET", "/api/football/subscriptions", "key")
     assert response.status_code == 200
@@ -50,6 +61,9 @@ async def test_custom_discount_forbidden_names_the_field(bot: FakeBot, path: str
     [
         (409, {"ok": False, "code": "SUBSCRIPTION_OVERLAP", "message": "x", "field": "start_date"}),
         (409, {"ok": False, "code": "PHONE_TAKEN", "message": "x", "field": "new_phone"}),
+        (409, {"ok": False, "code": "ALREADY_CONFIRMED", "message": "Subscription is active; allowed from: x."}),
+        (409, {"ok": False, "code": "INVALID_STATE", "message": "Subscription is active; allowed from: frozen."}),
+        (409, {"ok": False, "code": "TRAINER_EXISTS", "message": "x", "field": "full_name"}),
         (422, {"ok": False, "code": "VALIDATION", "message": "x", "field": "days"}),
     ],
 )
