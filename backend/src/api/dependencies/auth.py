@@ -137,13 +137,13 @@ SPORT_MANAGER_ROLES = {"football": Role.FOOTBALL_MANAGER, "boxing": Role.BOXING_
 
 
 def require_subscription_terms(sport: str) -> typing.Callable[..., typing.Awaitable[Account]]:
-    """Extend/freeze: admins always; the sport's manager only with `can_manage_subscription_terms`. JWT only."""
+    """Extend/freeze: admins and the sport's manager (owner decision: no per-manager flag; audit via history). JWT only."""
     manager_role = SPORT_MANAGER_ROLES[sport].value
 
     async def _check(current_user: Account = fastapi.Depends(get_current_user)) -> Account:
         if current_user.role in _role_values_with_super_admin((Role.ADMIN,)):
             return current_user
-        if current_user.role == manager_role and current_user.can_manage_subscription_terms:
+        if current_user.role == manager_role:
             return current_user
         raise fastapi.HTTPException(
             status_code=fastapi.status.HTTP_403_FORBIDDEN,

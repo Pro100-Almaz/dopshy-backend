@@ -108,7 +108,7 @@ def build_router(sport: Sport) -> fastapi.APIRouter:
     add("POST", "/trials/{id:int}/student", base)
     add("POST", "/subscriptions/{id:int}/confirm-payment", admin)
     add("POST", "/subscriptions/{id:int}/cancel", admin)
-    for action in ("extend", "freeze", "unfreeze"):
+    for action in ("extend", "freeze"):
         add("POST", "/subscriptions/{id:int}/" + action, terms)
 
     add("POST", "/students/{id:int}/archive", base)

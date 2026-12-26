@@ -33,13 +33,13 @@ async def test_permission_revocation_and_role_change_apply_without_relogin(
     monkeypatch.setitem(ACCOUNTS, "flip", manager)
     assert (await call(bot, "POST", path, "flip", json=body)).status_code == 200
 
-    manager.can_manage_subscription_terms = False  # admin switched it off; same token
-    assert (await call(bot, "POST", path, "flip", json=body)).status_code == 403
+    manager.can_manage_subscription_terms = False  # flag is ignored now (owner decision): still allowed
+    assert (await call(bot, "POST", path, "flip", json=body)).status_code == 200
 
     manager.can_manage_subscription_terms = True
     manager.role = "client"  # demoted but the flag is still set in the DB
     assert (await call(bot, "POST", path, "flip", json=body)).status_code == 403
-    assert len(bot.calls) == 1
+    assert len(bot.calls) == 2
 
 
 async def test_admin_custom_discount_on_quote_is_forwarded_with_admin_flag(bot: FakeBot) -> None:

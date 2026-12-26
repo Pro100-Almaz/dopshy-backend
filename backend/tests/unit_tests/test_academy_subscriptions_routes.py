@@ -122,35 +122,45 @@ async def test_confirm_payment_admin_only_and_rejects_api_key(bot: FakeBot) -> N
     ]
 
 
-async def test_extend_forbidden_without_permission(bot: FakeBot) -> None:
+async def test_terms_reject_api_key_and_other_sport_manager(bot: FakeBot) -> None:
     body = {"days": 2, "reason": "болел"}
-    assert (await call(bot, "POST", "/api/football/subscriptions/9/extend", "fm", json=body)).status_code == 403
     assert (await call(bot, "POST", "/api/football/subscriptions/9/freeze", "key", json=body)).status_code in (
         401,
         403,
     )
-    # boxing manager has the flag, but not on football
-    assert (await call(bot, "POST", "/api/football/subscriptions/9/unfreeze", "bm", json=body)).status_code == 403
+    # boxing manager (even with the legacy flag) may not touch football subscriptions
+    for action in ("extend", "freeze"):
+        assert (await call(bot, "POST", f"/api/football/subscriptions/9/{action}", "bm", json=body)).status_code == 403
     assert bot.calls == []
 
 
-async def test_extend_allowed_with_permission(bot: FakeBot) -> None:
-    for action in ("extend", "freeze", "unfreeze"):
-        response = await call(
-            bot, "POST", f"/api/football/subscriptions/9/{action}", "fm_terms", json={"days": 2, "reason": "r"}
-        )
-        assert response.status_code == 200
+async def test_any_sport_manager_may_extend_and_freeze(bot: FakeBot) -> None:
+    """Owner decision: no per-manager permission; the flag is ignored."""
+    freeze = {"from_date": "2027-01-05", "to_date": "2027-01-08", "reason": "справка"}
+    for account in ("fm", "fm_terms"):
+        assert (
+            await call(bot, "POST", "/api/football/subscriptions/9/extend", account, json={"days": 2, "reason": "r"})
+        ).status_code == 200
+        assert (
+            await call(bot, "POST", "/api/football/subscriptions/9/freeze", account, json=freeze)
+        ).status_code == 200
     assert [c["path"] for c in bot.calls] == [
         "/api/football/subscriptions/9/extend",
         "/api/football/subscriptions/9/freeze",
-        "/api/football/subscriptions/9/unfreeze",
-    ]
+    ] * 2
     assert bot.calls[0]["json"] == {
         "days": 2,
         "reason": "r",
-        "actor": {"email": "fm_terms", "name": "Aigul"},
+        "actor": {"email": "fm", "name": "Zarina"},
         "actor_is_admin": False,
     }
+    assert bot.calls[1]["json"] == {**freeze, "actor": {"email": "fm", "name": "Zarina"}, "actor_is_admin": False}
+
+
+async def test_unfreeze_route_removed(bot: FakeBot) -> None:
+    response = await call(bot, "POST", "/api/football/subscriptions/9/unfreeze", "admin", json={"reason": "r"})
+    assert response.status_code in (404, 405)
+    assert bot.calls == []
 
 
 async def test_manager_custom_discount_forbidden(bot: FakeBot) -> None:
