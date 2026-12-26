@@ -28,10 +28,10 @@ def _is_admin(account: Account | None) -> bool:
     return account is not None and account.role in ADMIN_ROLES
 
 
-def _forbidden(message: str) -> fastapi.responses.JSONResponse:
+def _forbidden(message: str, field: str) -> fastapi.responses.JSONResponse:
     return fastapi.responses.JSONResponse(
         status_code=fastapi.status.HTTP_403_FORBIDDEN,
-        content={"ok": False, "code": "FORBIDDEN", "message": message},
+        content={"ok": False, "code": "FORBIDDEN", "message": message, "field": field},
     )
 
 
@@ -61,7 +61,7 @@ async def _json_object(request: fastapi.Request) -> dict[str, typing.Any] | None
 
 def build_router(sport: Sport) -> fastapi.APIRouter:
     router = fastapi.APIRouter(prefix=f"/{sport}", tags=[sport])
-    base: Auth = require_roles_or_manager_api_key(Role.ADMIN, SPORT_MANAGER_ROLES[sport])
+    base: Auth = require_roles_or_manager_api_key(Role.ADMIN, SPORT_MANAGER_ROLES[sport], prefer_jwt=True)
     admin: Auth = require_admin_jwt()
     terms: Auth = require_subscription_terms(sport)
 
@@ -90,7 +90,7 @@ def build_router(sport: Sport) -> fastapi.APIRouter:
                 and body.get("custom_discount_amount") is not None
                 and not _is_admin(account)
             ):
-                return _forbidden("Only an admin can set a custom discount.")
+                return _forbidden("Only an admin can set a custom discount.", "custom_discount_amount")
             return _respond(*await academy_service.proxy(method, target, json=with_actor(body, account)))
 
         router.add_api_route(path, endpoint, methods=[method], name=f"{sport}:{method.lower()}:{path}")

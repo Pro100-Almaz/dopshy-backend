@@ -60,6 +60,11 @@ class AccountCRUDRepository(BaseCRUDRepository):
         query = await self.async_session.execute(statement=stmt)
         return query.scalars().all()
 
+    async def read_accounts_by_roles(self, roles: typing.Iterable[str]) -> typing.Sequence[Account]:
+        stmt = sqlalchemy.select(Account).where(Account.role.in_(list(roles))).order_by(Account.id)
+        query = await self.async_session.execute(statement=stmt)
+        return query.scalars().all()
+
     async def read_account_by_id(self, id: int) -> Account:
         stmt = sqlalchemy.select(Account).where(Account.id == id)
         query = await self.async_session.execute(statement=stmt)

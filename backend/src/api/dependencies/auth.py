@@ -75,14 +75,18 @@ def require_roles(*roles: Role) -> typing.Callable[..., typing.Awaitable[Account
     return _check_role
 
 
-def require_roles_or_manager_api_key(*roles: Role) -> typing.Callable[..., typing.Awaitable[Account | None]]:
+def require_roles_or_manager_api_key(
+    *roles: Role, prefer_jwt: bool = False
+) -> typing.Callable[..., typing.Awaitable[Account | None]]:
+    """JWT with one of `roles`, or the manager API key. With `prefer_jwt`, a Bearer token wins over X-API-Key."""
+
     async def _check_role_or_key(
         x_api_key: str | None = fastapi.Header(default=None, alias="X-API-Key"),
         credentials: HTTPAuthorizationCredentials | None = fastapi.Depends(optional_bearer_scheme),
         account_repo: AccountCRUDRepository = fastapi.Depends(get_repository(repo_type=AccountCRUDRepository)),
     ) -> Account | None:
         expected_key = os.getenv("X_SERVICE_TOKEN") or os.getenv("MANAGER_API_KEY") or settings.MANAGER_API_KEY or ""
-        if expected_key and x_api_key == expected_key:
+        if expected_key and x_api_key == expected_key and not (prefer_jwt and credentials is not None):
             return None
 
         if credentials is None:

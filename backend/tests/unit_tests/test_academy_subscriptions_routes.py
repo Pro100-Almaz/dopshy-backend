@@ -76,6 +76,7 @@ async def call(bot: FakeBot, method: str, path: str, who: str | None = None, **k
     app.dependency_overrides[get_academy_service] = lambda: bot
     app.dependency_overrides[get_async_session] = lambda: None
     headers = {"X-API-Key": API_KEY} if who == "key" else {"Authorization": f"Bearer {who}"} if who else {}
+    headers.update(kwargs.pop("headers", {}))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         return await client.request(method, path, headers=headers, **kwargs)
 

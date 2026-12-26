@@ -25,6 +25,17 @@ def with_actor(body: dict[str, typing.Any], account: Account | None) -> dict[str
     return out
 
 
+def _is_business_forbidden(response: httpx.Response) -> bool:
+    """A bot 403 `{code: FORBIDDEN}` is a business rule for the client, not a backend/bot key mismatch."""
+    if response.status_code != fastapi.status.HTTP_403_FORBIDDEN:
+        return False
+    try:
+        payload = response.json()
+    except ValueError:
+        return False
+    return isinstance(payload, dict) and payload.get("code") == "FORBIDDEN"
+
+
 class AcademyService:
     def _overrides(self, method_name: str) -> bool:
         return getattr(type(self), method_name) is not getattr(AcademyService, method_name)
@@ -55,7 +66,7 @@ class AcademyService:
         if response.status_code in (
             fastapi.status.HTTP_401_UNAUTHORIZED,
             fastapi.status.HTTP_403_FORBIDDEN,
-        ):
+        ) and not _is_business_forbidden(response):
             raise fastapi.HTTPException(
                 status_code=fastapi.status.HTTP_502_BAD_GATEWAY,
                 detail="Bot service authentication failed. Check MANAGER_API_KEY between backend and bot.",

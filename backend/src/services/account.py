@@ -1,7 +1,11 @@
 import secrets
 
+import fastapi
+
 from src.models.db.account import Account
+from src.models.enums.role import Role
 from src.models.schemas.account import (
+    AcademyManagerOut,
     AccountAdminCreate,
     AccountAdminUpdate,
     AccountInCreate,
@@ -16,6 +20,12 @@ from src.models.schemas.account import (
 from src.repository.crud.account import AccountCRUDRepository
 from src.securities.authorizations.jwt import jwt_generator
 from src.utilities.email.smtp import send_verification_email as smtp_send_verification_email
+
+ACADEMY_MANAGER_ROLES = (Role.FOOTBALL_MANAGER.value, Role.BOXING_MANAGER.value)
+
+
+def _permissions(account: Account) -> AccountPermissions:
+    return AccountPermissions(can_manage_subscription_terms=bool(account.can_manage_subscription_terms))
 
 
 class AccountService:
@@ -36,9 +46,7 @@ class AccountService:
                 is_logged_in=account.is_logged_in,
                 created_at=account.created_at,
                 updated_at=account.updated_at,
-                permissions=AccountPermissions(
-                    can_manage_subscription_terms=bool(account.can_manage_subscription_terms)
-                ),
+                permissions=_permissions(account),
             ),
         )
 
@@ -102,7 +110,20 @@ class AccountService:
         result = await self.account_repo.delete_account_by_id(id=id)
         return {"notification": result}
 
+    async def list_academy_managers(self) -> list[AcademyManagerOut]:
+        accounts = await self.account_repo.read_accounts_by_roles(ACADEMY_MANAGER_ROLES)
+        return [
+            AcademyManagerOut(id=a.id, username=a.username, email=a.email, role=a.role, permissions=_permissions(a))
+            for a in accounts
+        ]
+
     async def set_permissions(self, id: int, permissions: AccountPermissions) -> AccountInResponse:
+        account = await self.account_repo.read_account_by_id(id=id)
+        if account.role not in ACADEMY_MANAGER_ROLES:
+            raise fastapi.HTTPException(
+                status_code=fastapi.status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Subscription-terms permission applies only to football and boxing managers.",
+            )
         updated = await self.account_repo.set_subscription_terms_permission(
             account_id=id, value=permissions.can_manage_subscription_terms
         )

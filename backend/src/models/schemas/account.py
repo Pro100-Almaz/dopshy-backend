@@ -39,6 +39,14 @@ class AccountPermissions(BaseSchemaModel):
     can_manage_subscription_terms: bool
 
 
+class AcademyManagerOut(BaseSchemaModel):
+    id: int
+    username: str
+    email: str
+    role: str
+    permissions: AccountPermissions
+
+
 class AccountWithToken(BaseSchemaModel):
     token: str
     username: str

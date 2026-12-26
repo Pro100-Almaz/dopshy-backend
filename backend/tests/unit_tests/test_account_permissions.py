@@ -36,6 +36,12 @@ class FakeAccountRepo:
     async def read_user_by_password_authentication(self, account_login: typing.Any) -> Account:
         return next(a for a in self.accounts.values() if a.email == account_login.email)
 
+    async def read_account_by_id(self, id: int) -> Account:
+        return self.accounts[id]
+
+    async def read_accounts_by_roles(self, roles: typing.Iterable[str]) -> list[Account]:
+        return [a for a in self.accounts.values() if a.role in set(roles)]
+
     async def set_subscription_terms_permission(self, account_id: int, value: bool) -> Account:
         account = self.accounts[account_id]
         account.can_manage_subscription_terms = value
@@ -115,3 +121,49 @@ async def test_manager_cannot_toggle_permission() -> None:
 
     assert response.status_code == 403
     assert manager.can_manage_subscription_terms is False
+
+
+async def test_academy_managers_lists_only_sport_managers() -> None:
+    admin = make_account(Role.ADMIN, account_id=1)
+    football = make_account(Role.FOOTBALL_MANAGER, account_id=2, can_manage=True)
+    boxing = make_account(Role.BOXING_MANAGER, account_id=3)
+    plain = make_account(Role.MANAGER, account_id=4)
+    app = build_app(FakeAccountRepo([admin, football, boxing, plain]), current=admin)
+
+    response = await call(app, "GET", "/accounts/academy-managers")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "id": 2,
+            "username": "user2",
+            "email": "user2@example.com",
+            "role": "football_manager",
+            "permissions": {"canManageSubscriptionTerms": True},
+        },
+        {
+            "id": 3,
+            "username": "user3",
+            "email": "user3@example.com",
+            "role": "boxing_manager",
+            "permissions": {"canManageSubscriptionTerms": False},
+        },
+    ]
+
+
+async def test_academy_managers_admin_only() -> None:
+    manager = make_account(Role.FOOTBALL_MANAGER, account_id=2)
+    response = await call(build_app(FakeAccountRepo([manager]), current=manager), "GET", "/accounts/academy-managers")
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize("role", [Role.MANAGER, Role.ADMIN, Role.ARENA_MANAGER, Role.CLIENT])
+async def test_permissions_only_for_academy_managers(role: Role) -> None:
+    admin = make_account(Role.ADMIN, account_id=1)
+    other = make_account(role, account_id=2)
+    app = build_app(FakeAccountRepo([admin, other]), current=admin)
+
+    response = await call(app, "PATCH", "/accounts/2/permissions", json={"canManageSubscriptionTerms": True})
+
+    assert response.status_code == 422
+    assert other.can_manage_subscription_terms is False

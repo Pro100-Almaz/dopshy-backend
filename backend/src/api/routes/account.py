@@ -5,6 +5,7 @@ from src.api.dependencies.service import get_account_service
 from src.models.db.account import Account
 from src.models.enums.role import Role
 from src.models.schemas.account import (
+    AcademyManagerOut,
     AccountAdminCreate,
     AccountAdminUpdate,
     AccountInResponse,
@@ -44,6 +45,19 @@ async def get_me(
     account_service: AccountService = fastapi.Depends(get_account_service),
 ) -> AccountWithToken:
     return account_service.build_me(account=current_user)
+
+
+@router.get(
+    path="/academy-managers",
+    name="accounts:read-academy-managers",
+    response_model=list[AcademyManagerOut],
+    status_code=fastapi.status.HTTP_200_OK,
+)
+async def get_academy_managers(
+    _: Account = fastapi.Depends(require_roles(Role.ADMIN)),
+    account_service: AccountService = fastapi.Depends(get_account_service),
+) -> list[AcademyManagerOut]:
+    return await account_service.list_academy_managers()
 
 
 @router.patch(

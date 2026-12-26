@@ -71,6 +71,11 @@ async def list_academy_users(
     academy_service: AcademyService = fastapi.Depends(get_academy_service),
 ) -> fastapi.responses.JSONResponse:
     status_code, payload = await academy_service.list_academy_users(group_type=group_type)
+    users = payload.get("data", {}).get("users") if isinstance(payload, dict) else None
+    if isinstance(users, list):
+        # The bot excludes archived students too; filter again so an older bot never leaks them.
+        active = [u for u in users if not (isinstance(u, dict) and u.get("archived_at"))]
+        payload = {**payload, "data": {**payload["data"], "users": active}}
     return fastapi.responses.JSONResponse(status_code=status_code, content=payload)
 
 
