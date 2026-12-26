@@ -97,7 +97,7 @@
 | `custom_discount_reason` | text NULL | обязателен, если скидку ввёл админ вручную |
 | `payment_method` | text | `kaspi_terminal` / `kaspi_remote` / `cash` |
 | `status` | text | `pending_payment` / `active` / `frozen` / `cancelled` |
-| `frozen_since` | date NULL | |
+| `frozen_since` | date NULL | устарело (старая заморозка без дат), новым кодом не используется |
 | `created_by_email`, `created_by_name`, `created_at` | | |
 | `payment_confirmed_by_email`, `payment_confirmed_at` | NULL | |
 
@@ -113,6 +113,7 @@
 - `id`, `subscription_id` FK CASCADE;
 - `kind`: `created` / `payment_confirmed` / `extended` / `frozen` / `unfrozen` / `dates_edited` / `cancelled`;
 - `days` int NULL, `reason` text NULL, `old_end_date`, `new_end_date`;
+- `from_date`, `to_date` date NULL — диапазон заморозки у события `frozen` (миграция бота 071);
 - `actor_email`, `actor_name`, `created_at`.
 
 **`academy_student_comments`** (только добавление, без правки и удаления):
@@ -141,7 +142,7 @@
 
 **Синхронизация `subscribed`.**
 - Пересчитываются **только ученики, у которых есть хотя бы один неотменённый абонемент**. У остальных (все текущие подписчики на день запуска) ручной флаг не трогается, иначе в первый же день все текущие ученики стали бы «без абонемента».
-- Для таких учеников `subscribed = true`, если есть абонемент `active` или `frozen` с `end_date ≥ сегодня`; иначе `false`.
+- Для таких учеников `subscribed = true`, если есть абонемент `active` (в том числе на время заморозки) с `end_date ≥ сегодня`; иначе `false`.
 - Пересчёт пишет и `academy_users.subscribed`, и `academy_trials.subscribed` у пробных этого ученика, по той же логике сопоставления, что у старого `update_user_subscribed`. Список учеников в бэкенде объединяет оба флага через ИЛИ.
 - Когда: при каждом изменении абонемента и ежедневно в 00:10 по Алматы в существующем APScheduler бота (`app.py`).
 - *Решения исполнителя.*
@@ -167,15 +168,23 @@
 - Отмена: `pending_payment` или `active` переходит в `cancelled`, причина обязательна. Отменять может только админ.
 
 ### 5.3 Продление и заморозка (вариант А)
-Кому доступно:
-- ADMIN и SUPER_ADMIN — всегда;
-- FOOTBALL_MANAGER и BOXING_MANAGER — только если у аккаунта включено `can_manage_subscription_terms`.
+Решение владельца (27.12): продлевает и замораживает сам менеджер, без согласования с админом и без галочки-права. Контроль — через историю событий и аудит.
 
-Без права эндпоинт отвечает 403, а фронт кнопки не показывает. Причина обязательна (1–500 символов), без неё ответ 422.
+Кому доступно (только JWT):
+- ADMIN и SUPER_ADMIN;
+- менеджер своего вида спорта (FOOTBALL_MANAGER / BOXING_MANAGER). Менеджер другого спорта и API-ключ получают 403.
 
-- **Продлить** (`active` или `frozen`): `end_date += days` (1–90), событие `extended`.
-- **Заморозить** (`active`): статус `frozen`, `frozen_since = сегодня`, событие `frozen`.
-- **Разморозить**: `end_date += (сегодня − frozen_since)` дней, статус `active`, `frozen_since = NULL`, событие `unfrozen` с числом дней.
+Флаг `can_manage_subscription_terms`, `permissions` в логине/`me` и эндпоинты прав остаются в API, но ни на что не влияют. Причина обязательна (1–500 символов), без неё ответ 422.
+
+- **Продлить** (`active`): `end_date += days` (1–90), событие `extended`.
+- **Заморозить** (`active`, в том числе уже истёкший — задним числом): менеджер сразу задаёт период `from_date..to_date` и причину (болезнь — со справкой; поездка — по заявлению родителя, справка не нужна).
+  - `from_date ≤ to_date`, `start_date ≤ from_date ≤ end_date`; `to_date` может выходить за `end_date`. Иначе 422 (`field`: `to_date` / `from_date`).
+  - `days = to_date − from_date + 1`, `end_date += days`, статус остаётся `active`.
+  - Событие `frozen` с `from_date`, `to_date`, `days`, `reason`, `old_end_date`, `new_end_date`.
+  - Период пересекается с более ранней заморозкой этого абонемента → 409 `INVALID_STATE`, `field: from_date`.
+  - `display_state = frozen`, пока сегодня внутри любого периода заморозки; `subscribed` при этом остаётся `true`.
+- Разморозки нет: заморозка заканчивается сама в `to_date`.
+- Если сдвиг `end_date` (продление или заморозка) налезает на следующий абонемент ученика → 409 `SUBSCRIPTION_OVERLAP` с `field: days` (продление) или `field: to_date` (заморозка). 409 `INVALID_STATE` за неверный статус приходит без `field`.
 
 Пример из ТЗ: абонемент до 31.01, продление на 2 дня даёт 02.02.
 
@@ -237,9 +246,9 @@
 | `GET /{sport}/subscriptions?status=pending_payment` | все | очередь на подтверждение оплаты |
 | `POST /{sport}/subscriptions/{id}/confirm-payment` | ADMIN | → `active` |
 | `POST /{sport}/subscriptions/{id}/cancel` | ADMIN | `{reason}` |
-| `POST /{sport}/subscriptions/{id}/extend` | ADMIN или менеджер с правом | `{days, reason}` |
-| `POST /{sport}/subscriptions/{id}/freeze` / `unfreeze` | ADMIN или менеджер с правом | `{reason}` |
-| `GET /{sport}/students?archived=` | все | к каждому ученику добавляется `current_subscription: {id,status,display_state,start_date,end_date,final_price} \| null`, а также `parent_name`, `child_birth_date`, `archived_at` |
+| `POST /{sport}/subscriptions/{id}/extend` | ADMIN или менеджер этого спорта | `{days, reason}` |
+| `POST /{sport}/subscriptions/{id}/freeze` | ADMIN или менеджер этого спорта | `{from_date, to_date, reason}` (YYYY-MM-DD); ответ `{subscription}` с `freezes` |
+| `GET /{sport}/students?archived=` | все | к каждому ученику добавляется `current_subscription: {id,status,display_state,start_date,end_date,final_price,freezes} \| null`, а также `parent_name`, `child_birth_date`, `archived_at` |
 | `POST /{sport}/students/{id}/archive` / `restore` | все | |
 | `DELETE /{sport}/students/{id}` | все (правило §5.4) | 204 или 409 `STUDENT_HAS_PAYMENTS` |
 | `GET/POST /{sport}/students/{id}/comments` | все | POST: `{text, attachment?: {name, mime, base64}}`. Ответ: `{id,text,author_name,created_at,attachment:{name,mime}\|null}` |
@@ -247,8 +256,8 @@
 | `PATCH /{sport}/clients/{phone}` | все | `{parent_name?, new_phone?}` → 409 `PHONE_TAKEN` |
 | `PATCH /{sport}/students/{id}` (существующая) | все | дополнительно `parent_name`, `child_birth_date` |
 | `POST/PATCH /{sport}/groups` (существующие) | как сейчас | дополнительно `trainer_id`, `assistant_trainer_id`; `GET` отдаёт `trainer: {id, full_name} \| null` и `assistant_trainer` |
-| `GET /accounts/me` (новая) и ответ логина | — | добавить `permissions: {can_manage_subscription_terms: bool}` |
-| `PATCH /accounts/{id}/permissions` | ADMIN | `{can_manage_subscription_terms}` |
+| `GET /accounts/me` (новая) и ответ логина | — | `permissions: {can_manage_subscription_terms: bool}` — остаётся, фронт не использует |
+| `PATCH /accounts/{id}/permissions` | ADMIN | `{can_manage_subscription_terms}` — остаётся, ни на что не влияет |
 
 ## 7. Экраны (фронт)
 
@@ -288,7 +297,7 @@
 - Новые колонки: «Абонемент до» и статус: Ожидает оплаты / Активен / Заморожен / Истёк / Нет абонемента.
 - Истёкшие подсвечиваются красным, если осталось ≤ 3 дней — жёлтым.
 - Переключатель «Архив».
-- Действия в строке: Оформить, Продлить, Заморозить/Разморозить, В архив/Восстановить, Удалить. «Продлить» и «Заморозить» видны только при `can_manage_subscription_terms` или роли админа.
+- Действия в строке: Оформить, Продлить, Заморозить (диалог: с даты, по дату, причина), В архив/Восстановить, Удалить. «Продлить» и «Заморозить» видны админу и менеджерам этого спорта.
 
 **Карточка ученика.** Данные ученика и родителя, история абонементов вместе с событиями, лента комментариев с формой «добавить комментарий и файл».
 
