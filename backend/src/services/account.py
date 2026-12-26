@@ -8,6 +8,7 @@ from src.models.schemas.account import (
     AccountInLogin,
     AccountInResponse,
     AccountInUpdate,
+    AccountPermissions,
     AccountRoleUpdate,
     AccountVerifyCode,
     AccountWithToken,
@@ -35,8 +36,14 @@ class AccountService:
                 is_logged_in=account.is_logged_in,
                 created_at=account.created_at,
                 updated_at=account.updated_at,
+                permissions=AccountPermissions(
+                    can_manage_subscription_terms=bool(account.can_manage_subscription_terms)
+                ),
             ),
         )
+
+    def build_me(self, account: Account) -> AccountWithToken:
+        return self._build_response(account=account).authorized_account
 
     async def signup(self, account_create: AccountInCreate) -> AccountInResponse:
         await self.account_repo.is_username_taken(username=account_create.username)
@@ -94,6 +101,12 @@ class AccountService:
     async def delete_account(self, id: int) -> dict[str, str]:
         result = await self.account_repo.delete_account_by_id(id=id)
         return {"notification": result}
+
+    async def set_permissions(self, id: int, permissions: AccountPermissions) -> AccountInResponse:
+        updated = await self.account_repo.set_subscription_terms_permission(
+            account_id=id, value=permissions.can_manage_subscription_terms
+        )
+        return self._build_response(account=updated)
 
     async def assign_role(self, payload: AccountRoleUpdate) -> AccountInResponse:
         updated = await self.account_repo.update_account_role(account_id=payload.account_id, role=payload.role)

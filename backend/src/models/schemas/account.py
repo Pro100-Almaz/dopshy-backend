@@ -35,6 +35,10 @@ class AccountInLogin(BaseSchemaModel):
     password: str
 
 
+class AccountPermissions(BaseSchemaModel):
+    can_manage_subscription_terms: bool = False
+
+
 class AccountWithToken(BaseSchemaModel):
     token: str
     username: str
@@ -45,6 +49,7 @@ class AccountWithToken(BaseSchemaModel):
     is_logged_in: bool
     created_at: datetime.datetime
     updated_at: datetime.datetime | None
+    permissions: AccountPermissions
 
 
 class AccountInResponse(BaseSchemaModel):

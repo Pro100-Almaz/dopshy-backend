@@ -199,6 +199,13 @@ class AccountCRUDRepository(BaseCRUDRepository):
 
         return account  # type: ignore
 
+    async def set_subscription_terms_permission(self, account_id: int, value: bool) -> Account:
+        account = await self.read_account_by_id(id=account_id)
+        account.can_manage_subscription_terms = value
+        await self.async_session.commit()
+        await self.async_session.refresh(instance=account)
+        return account
+
     async def set_verification_code(self, account: Account, code: str) -> None:
         hashed_code = pwd_generator.generate_hashed_password(
             hash_salt=account.hash_salt, new_password=code  # type: ignore

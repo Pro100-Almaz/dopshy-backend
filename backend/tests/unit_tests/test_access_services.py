@@ -1105,7 +1105,7 @@ def test_migration_revision_chain():
 def test_migration_history_has_single_head_and_single_root():
     versions = _versions()
     heads = set(versions) - {d for d in versions.values() if d}
-    assert heads == {"e5c3a9b71d24"}
+    assert heads == {"b7d2e4f6a813"}
     assert [r for r, d in versions.items() if d is None] == ["7b8e1bbfdf3f"]
 
 
