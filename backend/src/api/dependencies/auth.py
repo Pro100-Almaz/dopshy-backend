@@ -124,6 +124,31 @@ def require_roles_or_manager_api_key(*roles: Role) -> typing.Callable[..., typin
     return _check_role_or_key
 
 
+def require_admin_jwt() -> typing.Callable[..., typing.Awaitable[Account]]:
+    """ADMIN or SUPER_ADMIN, JWT only: the manager API key is not accepted."""
+    return require_roles(Role.ADMIN)
+
+
+SPORT_MANAGER_ROLES = {"football": Role.FOOTBALL_MANAGER, "boxing": Role.BOXING_MANAGER}
+
+
+def require_subscription_terms(sport: str) -> typing.Callable[..., typing.Awaitable[Account]]:
+    """Extend/freeze: admins always; the sport's manager only with `can_manage_subscription_terms`. JWT only."""
+    manager_role = SPORT_MANAGER_ROLES[sport].value
+
+    async def _check(current_user: Account = fastapi.Depends(get_current_user)) -> Account:
+        if current_user.role in _role_values_with_super_admin((Role.ADMIN,)):
+            return current_user
+        if current_user.role == manager_role and current_user.can_manage_subscription_terms:
+            return current_user
+        raise fastapi.HTTPException(
+            status_code=fastapi.status.HTTP_403_FORBIDDEN,
+            detail="Insufficient permissions",
+        )
+
+    return _check
+
+
 async def require_bot_prefill_key(x_api_key: str | None = fastapi.Header(default=None, alias="X-API-Key")) -> None:
     """Bot -> backend auth for the prefill API (dedicated key, falling back to the manager key)."""
     expected_key = settings.BOT_PREFILL_API_KEY or settings.MANAGER_API_KEY

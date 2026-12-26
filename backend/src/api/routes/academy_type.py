@@ -128,14 +128,20 @@ async def list_students_by_type(
     group_type: str,
     subscribed: bool | None,
     academy_service: AcademyService,
+    archived: bool = False,
 ) -> dict[str, typing.Any]:
-    status_code, payload = await academy_service.list_sport_students(group_type, subscribed=subscribed)
+    status_code, payload = await academy_service.list_sport_students(
+        group_type, subscribed=subscribed, archived=archived
+    )
     if status_code >= 400:
         return fastapi.responses.JSONResponse(status_code=status_code, content=payload)  # type: ignore[return-value]
 
     raw_students = payload.get("data", {}).get("students") if isinstance(payload, dict) else None
     if isinstance(raw_students, list):
-        return payload
+        # The bot already adds current_subscription/parent_name/child_birth_date/archived_at and filters by
+        # `archived`; filter again so an older bot never leaks archived rows into the default list.
+        students = [s for s in raw_students if isinstance(s, dict) and bool(s.get("archived_at")) is archived]
+        return {**payload, "data": {**payload["data"], "students": students}}
 
     group_rows = academy_service.extract_group_rows(payload, group_type=group_type)
     groups_by_id = unique_groups_by_id(group_rows)
@@ -172,7 +178,9 @@ async def list_students_by_type(
                 )
 
     students = [
-        student for student in students_by_id.values() if subscribed is None or student["subscribed"] is subscribed
+        student
+        for student in students_by_id.values()
+        if (subscribed is None or student["subscribed"] is subscribed) and bool(student["archived_at"]) is archived
     ]
     return {"ok": True, "data": {"students": students}}
 

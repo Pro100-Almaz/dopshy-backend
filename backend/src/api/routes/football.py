@@ -19,7 +19,7 @@ from src.api.routes.academy_type import (
 from src.models.db.account import Account
 from src.models.enums.role import Role
 from src.models.schemas.academy import TrialListResponse
-from src.services.academy import AcademyService
+from src.services.academy import AcademyService, with_actor
 
 router = fastapi.APIRouter(prefix="/football", tags=["football"])
 
@@ -157,10 +157,11 @@ async def list_football_trials(
 )
 async def list_football_students(
     subscribed: bool | None = fastapi.Query(default=None),
+    archived: typing.Annotated[bool, fastapi.Query()] = False,
     _: Account | None = fastapi.Depends(require_roles_or_manager_api_key(Role.ADMIN, Role.FOOTBALL_MANAGER)),
     academy_service: AcademyService = fastapi.Depends(get_academy_service),
 ) -> dict[str, typing.Any]:
-    return await list_students_by_type("football", subscribed, academy_service)
+    return await list_students_by_type("football", subscribed, academy_service, archived=archived)
 
 
 @router.post(
@@ -185,7 +186,7 @@ async def create_football_student(
 async def update_football_student(
     student_id: int,
     payload: dict[str, typing.Any] = fastapi.Body(default_factory=dict),
-    _: Account | None = fastapi.Depends(require_roles_or_manager_api_key(Role.ADMIN, Role.FOOTBALL_MANAGER)),
+    account: Account | None = fastapi.Depends(require_roles_or_manager_api_key(Role.ADMIN, Role.FOOTBALL_MANAGER)),
     academy_service: AcademyService = fastapi.Depends(get_academy_service),
 ) -> fastapi.responses.JSONResponse:
     if not payload:
@@ -196,7 +197,7 @@ async def update_football_student(
     status_code, response_payload = await academy_service.update_sport_student(
         "football",
         student_id=student_id,
-        payload=payload,
+        payload=with_actor(payload, account),
     )
     return fastapi.responses.JSONResponse(status_code=status_code, content=response_payload)
 

@@ -194,10 +194,13 @@ class AcademyService:
         self,
         sport: str,
         subscribed: bool | None = None,
+        archived: bool = False,
     ) -> tuple[int, typing.Any]:
         if self._overrides("list_groups") and self._overrides("get_group_trials"):
             return await self.list_groups()
-        params = {"subscribed": subscribed} if subscribed is not None else None
+        params: dict[str, typing.Any] = {"archived": archived}
+        if subscribed is not None:
+            params["subscribed"] = subscribed
         return await self._request("GET", f"/api/{sport}/students", params=params)
 
     async def set_sport_trial_attended(
@@ -426,4 +429,8 @@ class AcademyService:
             "assigned_group_id": str(group_id) if group_id is not None else None,
             "assigned_group_name": group.get("group_name") if group else None,
             "subscribed": subscribed,
+            "parent_name": user.get("parent_name"),
+            "child_birth_date": user.get("child_birth_date"),
+            "archived_at": user.get("archived_at"),
+            "current_subscription": user.get("current_subscription"),
         }
