@@ -96,7 +96,10 @@ async def test_admin_toggles_permission() -> None:
     response = await call(app, "PATCH", "/accounts/2/permissions", json={"can_manage_subscription_terms": True})
 
     assert response.status_code == 200
-    assert response.json()["authorizedAccount"]["permissions"] == {"canManageSubscriptionTerms": True}
+    body = response.json()
+    assert body["id"] == 2
+    assert body["permissions"] == {"canManageSubscriptionTerms": True}
+    assert "token" not in str(body).lower()
     assert manager.can_manage_subscription_terms is True
 
 

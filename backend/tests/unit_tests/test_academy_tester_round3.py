@@ -77,7 +77,6 @@ async def test_group_create_and_update_forward_trainer_ids(bot: FakeBot) -> None
     assert bot.calls[1]["json"] == {"trainer_id": 5}
 
 
-@pytest.mark.xfail(strict=True, reason="DEFECT: GET /{sport}/groups drops ?trainer_id= (spec §5.6, §6)")
 async def test_groups_trainer_id_filter_is_forwarded_to_bot(bot: FakeBot) -> None:
     bot.reply = (200, {"ok": True, "data": {"groups": []}})
 
@@ -86,3 +85,20 @@ async def test_groups_trainer_id_filter_is_forwarded_to_bot(bot: FakeBot) -> Non
     assert response.status_code == 200
     assert bot.calls[0]["path"] == "/api/football/groups"
     assert (bot.calls[0]["params"] or {}).get("trainer_id") in (3, "3")
+
+
+async def test_groups_without_trainer_id_sends_no_params(bot: FakeBot) -> None:
+    bot.reply = (200, {"ok": True, "data": {"groups": []}})
+
+    await call(bot, "GET", "/api/boxing/groups", "bm")
+
+    assert bot.calls[0]["params"] is None
+
+
+async def test_groups_trainer_id_filters_legacy_payload(bot: FakeBot) -> None:
+    rows = [{"id": 1, "trainer_id": 3}, {"id": 2, "assistant_trainer_id": 3}, {"id": 3, "trainer_id": 9}]
+    bot.reply = (200, {"ok": True, "data": {"groups": {"football": rows}}})
+
+    response = await call(bot, "GET", "/api/football/groups?trainer_id=3", "fm")
+
+    assert [g["group_id"] for g in response.json()["data"]["groups"]] == [1, 2]

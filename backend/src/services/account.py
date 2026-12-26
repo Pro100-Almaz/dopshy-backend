@@ -117,7 +117,7 @@ class AccountService:
             for a in accounts
         ]
 
-    async def set_permissions(self, id: int, permissions: AccountPermissions) -> AccountInResponse:
+    async def set_permissions(self, id: int, permissions: AccountPermissions) -> AcademyManagerOut:
         account = await self.account_repo.read_account_by_id(id=id)
         if account.role not in ACADEMY_MANAGER_ROLES:
             raise fastapi.HTTPException(
@@ -127,7 +127,14 @@ class AccountService:
         updated = await self.account_repo.set_subscription_terms_permission(
             account_id=id, value=permissions.can_manage_subscription_terms
         )
-        return self._build_response(account=updated)
+        # No _build_response: that mints a JWT for the target account, which the admin must never receive.
+        return AcademyManagerOut(
+            id=updated.id,
+            username=updated.username,
+            email=updated.email,
+            role=updated.role,
+            permissions=_permissions(updated),
+        )
 
     async def assign_role(self, payload: AccountRoleUpdate) -> AccountInResponse:
         updated = await self.account_repo.update_account_role(account_id=payload.account_id, role=payload.role)

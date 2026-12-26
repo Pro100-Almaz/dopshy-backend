@@ -138,10 +138,11 @@ class AcademyService:
         params = {"group_type": group_type} if group_type is not None else None
         return await self._request("DELETE", f"/api/manager/academy_users/{user_id}/assignment", params=params)
 
-    async def list_sport_groups(self, sport: str) -> tuple[int, typing.Any]:
+    async def list_sport_groups(self, sport: str, trainer_id: int | None = None) -> tuple[int, typing.Any]:
         if self._overrides("list_groups"):
             return await self.list_groups()
-        return await self._request("GET", f"/api/{sport}/groups")
+        params = {"trainer_id": trainer_id} if trainer_id is not None else None
+        return await self._request("GET", f"/api/{sport}/groups", params=params)
 
     async def create_sport_group(self, sport: str, payload: dict[str, typing.Any]) -> tuple[int, typing.Any]:
         return await self._request("POST", f"/api/{sport}/groups", json=payload)

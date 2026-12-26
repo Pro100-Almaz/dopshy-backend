@@ -76,10 +76,11 @@ class PaymentUpdate(pydantic.BaseModel):
     status_code=fastapi.status.HTTP_200_OK,
 )
 async def list_boxing_groups(
+    trainer_id: typing.Annotated[int | None, fastapi.Query()] = None,
     _: Account | None = fastapi.Depends(require_roles_or_manager_api_key(Role.ADMIN, Role.BOXING_MANAGER)),
     academy_service: AcademyService = fastapi.Depends(get_academy_service),
 ) -> dict[str, typing.Any]:
-    return await list_groups_by_type("boxing", academy_service)
+    return await list_groups_by_type("boxing", academy_service, trainer_id=trainer_id)
 
 
 @router.post(

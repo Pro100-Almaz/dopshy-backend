@@ -8,8 +8,9 @@ from src.services.academy import AcademyService
 async def list_groups_by_type(
     group_type: str,
     academy_service: AcademyService,
+    trainer_id: int | None = None,
 ) -> dict[str, typing.Any]:
-    status_code, payload = await academy_service.list_sport_groups(group_type)
+    status_code, payload = await academy_service.list_sport_groups(group_type, trainer_id=trainer_id)
     if status_code >= 400:
         return fastapi.responses.JSONResponse(status_code=status_code, content=payload)  # type: ignore[return-value]
 
@@ -20,6 +21,7 @@ async def list_groups_by_type(
     groups = [
         academy_service.normalize_group(row, group_type=group_type)
         for row in academy_service.extract_group_rows(payload, group_type=group_type)
+        if trainer_id is None or trainer_id in (row.get("trainer_id"), row.get("assistant_trainer_id"))
     ]
     return {"ok": True, "data": {"groups": groups}}
 

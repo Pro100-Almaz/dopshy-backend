@@ -63,7 +63,7 @@ async def get_academy_managers(
 @router.patch(
     path="/{id}/permissions",
     name="accounts:update-permissions",
-    response_model=AccountInResponse,
+    response_model=AcademyManagerOut,
     status_code=fastapi.status.HTTP_200_OK,
 )
 async def update_account_permissions(
@@ -71,7 +71,7 @@ async def update_account_permissions(
     permissions: AccountPermissions,
     _: Account = fastapi.Depends(require_roles(Role.ADMIN)),
     account_service: AccountService = fastapi.Depends(get_account_service),
-) -> AccountInResponse:
+) -> AcademyManagerOut:
     try:
         return await account_service.set_permissions(id=id, permissions=permissions)
     except EntityDoesNotExist:
