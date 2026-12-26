@@ -106,6 +106,12 @@
 - `expiring` — статус `active` и до `end_date` 0–3 дня.
 
 **Пересечения.** Нельзя создать абонемент, даты которого пересекаются с другим неотменённым абонементом того же ученика: ответ 409 `SUBSCRIPTION_OVERLAP`. Продление делают новым абонементом с датой начала не раньше окончания старого.
+- Даты абонемента `pending_payment` предварительные (окончательные ставит подтверждение оплаты, §5.2), поэтому продление и заморозка текущего абонемента их не учитывают (§5.3). Исключение — админская дата начала (§5.1 п.5): она сохраняется при оплате и блокирует как обычно.
+
+**`academy_payment_ledger`** (миграция бота 073) — неизменяемый журнал кассы, одна строка на подтверждённую оплату:
+- `id`, `sport`, `subscription_id` int NULL и `student_id` int NULL — **без FK**, чтобы удаление ученика или абонемента не стирало запись;
+- snapshot на момент оплаты: `student_name`, `parent_phone`, `group_name`, `type_name`, `amount`, `payment_method`, `confirmed_by_email`, `confirmed_by_name`, `confirmed_at` (timestamptz, default now());
+- строки только добавляются; миграция заполняет журнал из уже подтверждённых абонементов (`payment_confirmed_at IS NOT NULL`), повторный запуск дублей не создаёт.
 
 ### 4.3 История и комментарии
 
@@ -177,8 +183,9 @@
   - Праздники РК не исключаются (известное ограничение; нужна таблица праздников).
 - Пример: старый срок до 10.01.2027, оплата 14.01 → новый 10.01–10.02. Оплата 20.01 (позже льготы) → 20.01–20.02. Первый абонемент, оплата 14.01 → 14.01–14.02.
 - Событие `payment_confirmed`: кто (`actor_email`, `actor_name`), когда (`created_at`), сколько (`amount` = `final_price`), каким способом (`payment_method`).
+- В той же транзакции пишется строка `academy_payment_ledger` (§4.2).
 - Повторное подтверждение → 409 `ALREADY_CONFIRMED`; отменённый → 409 `INVALID_STATE`.
-- **Касса за день:** админ видит все внесённые оплаты (`GET /{sport}/payments-log?date=`) и сверяет кассу в конце дня. Абонемент, оплаченный и позже отменённый, остаётся в журнале и итогах своего дня (деньги получены), со `status: cancelled`.
+- **Касса за день:** админ видит все внесённые оплаты (`GET /{sport}/payments-log?date=`) и сверяет кассу в конце дня. Журнал читается из `academy_payment_ledger`. `status` — текущий статус абонемента, а если абонемент удалён вместе с учеником — `deleted`. Абонемент, оплаченный и позже отменённый или удалённый, остаётся в журнале и итогах своего дня (деньги получены), со `status: cancelled` / `deleted`.
 - Отмена: `pending_payment` или `active` переходит в `cancelled`, причина обязательна. Отменять может только админ.
 
 ### 5.3 Продление и заморозка (вариант А)
@@ -198,7 +205,8 @@
   - Период пересекается с более ранней заморозкой этого абонемента → 409 `INVALID_STATE`, `field: from_date`.
   - `display_state = frozen`, пока сегодня внутри любого периода заморозки; `subscribed` при этом остаётся `true`.
 - Разморозки нет: заморозка заканчивается сама в `to_date`.
-- Если сдвиг `end_date` (продление или заморозка) налезает на следующий абонемент ученика → 409 `SUBSCRIPTION_OVERLAP` с `field: days` (продление) или `field: to_date` (заморозка). 409 `INVALID_STATE` за неверный статус приходит без `field`.
+- Ожидающее оплаты продление (`pending_payment`) продлению и заморозке не мешает: его даты предварительные. В той же транзакции они пересчитываются от нового `end_date` (как если бы оплата была сегодня), а при подтверждении оплаты срок всё равно считается от последнего `end_date` (§5.2). Пример: срок до 31.01, создано продление, текущий продлили на 3 дня, оплата 20.01 → новый срок 03.02–03.03.
+- Если сдвиг `end_date` (продление или заморозка) налезает на следующий **оплаченный** абонемент ученика (или на ожидающий оплаты с админской датой начала) → 409 `SUBSCRIPTION_OVERLAP` с `field: days` (продление) или `field: to_date` (заморозка). 409 `INVALID_STATE` за неверный статус приходит без `field`.
 
 Пример из ТЗ: абонемент до 31.01, продление на 2 дня даёт 02.02.
 
@@ -214,7 +222,7 @@
 - ADMIN или SUPER_ADMIN — всегда;
 - менеджер — только если у ученика нет абонементов с подтверждённой оплатой и нет записей `academy_payments` с `confirmed = true`, совпадающих по нормализованному телефону, `child_name` и `group_type`. Иначе 409 `STUDENT_HAS_PAYMENTS`. *Решение исполнителя.*
 
-При удалении стираются абонементы, события, комментарии и файлы вложений. У `academy_trials.user_id` ставится NULL. Подтверждение удаления спрашивает фронт.
+При удалении стираются абонементы, события, комментарии и файлы вложений. У `academy_trials.user_id` ставится NULL. Журнал кассы `academy_payment_ledger` не трогается: оплаты остаются в `payments-log` со `status: deleted`, итоги дня не меняются. Подтверждение удаления спрашивает фронт.
 
 ### 5.5 Клиентская база академии (п. 14)
 Клиент академии — это родитель, которого определяет `parent_phone`. Телефоны сравниваются нормализованно, через существующий `phone_variants`. В панели можно менять:
@@ -259,7 +267,7 @@
 | `POST /{sport}/trials/{id}/student` | все | найти или создать ученика из пробного → `{student_id}` |
 | `GET /{sport}/subscriptions?status=pending_payment` | все | очередь на подтверждение оплаты |
 | `POST /{sport}/subscriptions/{id}/confirm-payment` | ADMIN или менеджер этого спорта (JWT) | `{payment_method?}` → `{subscription}` со статусом `active` и окончательными датами (§5.2) |
-| `GET /{sport}/payments-log?date=YYYY-MM-DD` | ADMIN или менеджер этого спорта (JWT) | по умолчанию сегодня → `{payments: [{subscription_id, student_id, student_name, parent_phone, group_name, type_name, amount, payment_method, confirmed_by_name, confirmed_by_email, confirmed_at, status}], totals: {cash, kaspi_terminal, kaspi_remote, total}}`, новые сверху |
+| `GET /{sport}/payments-log?date=YYYY-MM-DD` | ADMIN или менеджер этого спорта (JWT) | по умолчанию сегодня → `{payments: [{subscription_id, student_id, student_name, parent_phone, group_name, type_name, amount, payment_method, confirmed_by_name, confirmed_by_email, confirmed_at, status}], totals: {cash, kaspi_terminal, kaspi_remote, total}}`, новые сверху; `status` может быть `deleted` (ученик удалён) |
 | `POST /{sport}/subscriptions/{id}/cancel` | ADMIN | `{reason}` |
 | `POST /{sport}/subscriptions/{id}/extend` | ADMIN или менеджер этого спорта | `{days, reason}` |
 | `POST /{sport}/subscriptions/{id}/freeze` | ADMIN или менеджер этого спорта | `{from_date, to_date, reason}` (YYYY-MM-DD); ответ `{subscription}` с `freezes` |
