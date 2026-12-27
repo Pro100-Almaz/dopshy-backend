@@ -574,3 +574,41 @@ def test_booking_row_exposes_refund_fields() -> None:
 def test_refund_schema_rejects_bad_request_key(key) -> None:
     with pytest.raises(pydantic.ValidationError):
         BookingRefundIn(amount=1, request_key=key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user", [STAFF, ADMIN, SUPER_ADMIN])
+async def test_staff_fs_dopsy_batch_is_forwarded_without_client_or_payment_fields(bot, user) -> None:
+    status, _ = await _service().create_bookings_batch(
+        _batch_payload(
+            fs_dopsy=True,
+            customer="Иван",
+            kaspi_phone="87015554433",
+            reserved_until=60,
+            prepayment=5000,
+            consent=CONSENT,
+        ),
+        current_user=user,
+    )
+    assert status == 200
+    assert bot.sent["fs_dopsy"] is True
+    for key in ("consent", "channel", "kaspi_phone", "phone", "customer", "reserved_until", "prepayment"):
+        assert key not in bot.sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user", [None, CLIENT])
+async def test_fs_dopsy_is_staff_only(bot, user) -> None:
+    with pytest.raises(fastapi.HTTPException) as exc:
+        await _service().create_bookings_batch(_batch_payload(fs_dopsy=True, consent=CONSENT), current_user=user)
+    assert exc.value.status_code == 403
+    assert bot.sent is None
+
+
+def test_bot_booking_raw_carries_fs_dopsy_and_paid_received() -> None:
+    raw = BotBookingRaw.model_validate(
+        {"id": 1, "state": "confirmed", "source": "x", "is_fs_dopsy": True, "paid_received": "5000"}
+    )
+    assert raw.is_fs_dopsy is True and str(raw.paid_received) == "5000"
+    plain = BotBookingRaw.model_validate({"id": 2, "state": "awaiting_payment", "source": "x"})
+    assert plain.is_fs_dopsy is False and plain.paid_received is None

@@ -122,6 +122,9 @@ class BookingBatchInCreate(pydantic.BaseModel):
     reserved_until: int | None = None
     # Admin/super-admin only: hold the slot for 24h without ApiPay or avans.
     hold_without_payment: bool = False
+    # Staff only: «FS Dopsy» internal booking (0 ₸, confirmed, no avans/messages).
+    # The bot assigns the system customer and enforces the invariants.
+    fs_dopsy: bool = False
     updated_by: str | None = None
     source: str | None = None
     # Opaque token from a bot-issued link; resolved server-side and never forwarded to the bot.
@@ -291,6 +294,10 @@ class BotBookingRaw(pydantic.BaseModel):
     # window) and how much has been refunded so far.
     first_paid_at: str | None = None  # ISO datetime, passed through as-is
     refunded_total: decimal.Decimal | None = None
+    # «FS Dopsy» internal booking (never billed) and money actually received —
+    # 0 while the avans is only awaited; payment views filter on it.
+    is_fs_dopsy: bool = False
+    paid_received: decimal.Decimal | None = None
 
     model_config = pydantic.ConfigDict(extra="ignore")
 
@@ -316,6 +323,7 @@ class BotBookingRaw(pydantic.BaseModel):
         "payment_method",
         "first_paid_at",
         "refunded_total",
+        "paid_received",
         mode="before",
     )
     @classmethod

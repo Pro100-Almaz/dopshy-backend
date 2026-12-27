@@ -246,6 +246,11 @@ class BookingService:
                 status_code=fastapi.status.HTTP_403_FORBIDDEN,
                 detail="Only admins and super-admins can create 24-hour no-payment holds.",
             )
+        if payload.fs_dopsy and not is_staff:
+            raise fastapi.HTTPException(
+                status_code=fastapi.status.HTTP_403_FORBIDDEN,
+                detail="Only staff can create FS Dopsy bookings.",
+            )
         has_discount = payload.discount_id is not None or any(
             "discount_id" in slot.model_fields_set and slot.discount_id is not None for slot in payload.slots
         )
@@ -310,6 +315,21 @@ class BookingService:
             body["prepayment"] = 0
             body.pop("consent", None)
             body.pop("kaspi_phone", None)
+        if payload.fs_dopsy:
+            # The bot owns the FS Dopsy invariants (system customer, 0 ₸,
+            # confirmed); no client, payment or prefill fields are forwarded.
+            for key in (
+                "phone",
+                "customer",
+                "customer_id",
+                "kaspi_phone",
+                "reserved_until",
+                "prepayment",
+                "price_total",
+                "discount_id",
+                "lang",
+            ):
+                body.pop(key, None)
         if is_staff:
             # Staff bookings carry no consent: the bot treats the offer as accepted
             # (consent channel 'admin'), bills Kaspi at once and only informs the client.
