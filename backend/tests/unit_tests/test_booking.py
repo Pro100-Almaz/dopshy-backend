@@ -612,3 +612,9 @@ def test_bot_booking_raw_carries_fs_dopsy_and_paid_received() -> None:
     assert raw.is_fs_dopsy is True and str(raw.paid_received) == "5000"
     plain = BotBookingRaw.model_validate({"id": 2, "state": "awaiting_payment", "source": "x"})
     assert plain.is_fs_dopsy is False and plain.paid_received is None
+
+
+def test_booked_slot_out_carries_fs_dopsy_for_the_week_grid() -> None:
+    raw = BotBookingRaw.model_validate({"id": 1, "state": "confirmed", "source": "x", "is_fs_dopsy": True})
+    assert BotBookedSlotOut.model_validate(raw.model_dump()).is_fs_dopsy is True
+    assert BotBookedSlotOut.model_validate({"id": 2, "state": "confirmed", "source": "x"}).is_fs_dopsy is False

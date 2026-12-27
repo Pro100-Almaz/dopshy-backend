@@ -233,6 +233,7 @@ class BotBookedSlotOut(pydantic.BaseModel):
     reserved_until: str | None = None
     created_at: datetime.datetime | None = None
     updated_at: datetime.datetime | None = None
+    is_fs_dopsy: bool = False
 
     model_config = pydantic.ConfigDict(extra="ignore")
 
