@@ -728,3 +728,52 @@ def test_bot_booking_raw_carries_close_and_money_fields() -> None:
     assert BotBookedSlotOut.model_validate(raw.model_dump()).needs_close is True
     blank = BotBookingRaw.model_validate({"id": 1, "state": "confirmed", "source": "x", "close_status": ""})
     assert blank.close_status is None and blank.remaining is None and blank.needs_close is False
+
+
+# Tester round 1: sport managers outside the Arena are refused everywhere.
+
+FOOTBALL_MANAGER = SimpleNamespace(role=Role.FOOTBALL_MANAGER.value, email="football@example.com")
+BOXING_MANAGER = SimpleNamespace(role=Role.BOXING_MANAGER.value, email="boxing@example.com")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user", [FOOTBALL_MANAGER, BOXING_MANAGER])
+async def test_fs_dopsy_refused_for_sport_managers(bot, user) -> None:
+    with pytest.raises(fastapi.HTTPException) as exc:
+        await _service().create_bookings_batch(_batch_payload(fs_dopsy=True), current_user=user)
+    assert exc.value.status_code == 403 and bot.sent is None
+
+
+@pytest.mark.parametrize("route", ["close_booking", "mark_avans_received", "reopen_booking"])
+@pytest.mark.parametrize("user", [FOOTBALL_MANAGER, BOXING_MANAGER, CLIENT])
+def test_money_routes_refuse_non_arena_roles(route, user) -> None:
+    from src.api.routes import booking as routes
+
+    dependency = inspect.signature(getattr(routes, route)).parameters["current_user"].default.dependency
+    with pytest.raises(fastapi.HTTPException) as exc:
+        asyncio.run(dependency(current_user=user))
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.parametrize("route", ["close_booking", "mark_avans_received", "reopen_booking"])
+def test_money_routes_allow_super_admin(route) -> None:
+    from src.api.routes import booking as routes
+
+    dependency = inspect.signature(getattr(routes, route)).parameters["current_user"].default.dependency
+    assert asyncio.run(dependency(current_user=SUPER_ADMIN)) is SUPER_ADMIN
+
+
+@pytest.mark.asyncio
+async def test_removing_the_avans_mark_refused_for_arena_manager(bot) -> None:
+    with pytest.raises(fastapi.HTTPException) as exc:
+        await _service().mark_avans_received(7, BookingAvansReceivedIn(received=False), current_user=ARENA_MANAGER)
+    assert exc.value.status_code == 403 and bot.sent is None
+
+
+@pytest.mark.asyncio
+async def test_close_source_cannot_be_spoofed_by_body(bot) -> None:
+    """The actor is always the JWT user: BookingCloseIn has no `source`."""
+    bot.body = {"ok": True, "data": dict(_ROW)}
+    payload = BookingCloseIn.model_validate({"paid_cash": 0, "paid_kaspi_qr": 0, "source": "evil@x.kz"})
+    await _service().close_booking(7, payload, current_user=STAFF)
+    assert bot.sent["source"] == STAFF.email
