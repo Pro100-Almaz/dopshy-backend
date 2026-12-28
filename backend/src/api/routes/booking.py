@@ -7,7 +7,9 @@ from src.api.dependencies.service import get_booking_service
 from src.models.db.account import Account
 from src.models.enums.role import Role
 from src.models.schemas.booking import (
+    BookingAvansReceivedIn,
     BookingBatchInCreate,
+    BookingCloseIn,
     BookingDetailOut,
     BookingHoldPaymentIn,
     BookingInCreate,
@@ -16,6 +18,7 @@ from src.models.schemas.booking import (
     BookingInUpdate,
     BookingOut,
     BookingRefundIn,
+    BookingReopenIn,
     BookingStatusUpdate,
     BotBookedSlotOut,
     BotBookingRaw,
@@ -295,6 +298,50 @@ async def create_booking_refund(
     booking_service: BookingService = fastapi.Depends(get_booking_service),
 ) -> fastapi.Response:
     status_code, data = await booking_service.create_booking_refund(
+        booking_id=id, payload=payload, current_user=current_user
+    )
+    return fastapi.responses.JSONResponse(status_code=status_code, content=data)
+
+
+@router.post(
+    path="/{id}/close",
+    name="bookings:close",
+)
+async def close_booking(
+    id: int,
+    payload: BookingCloseIn,
+    current_user: Account = fastapi.Depends(require_roles(Role.MANAGER, Role.ARENA_MANAGER, Role.ADMIN)),
+    booking_service: BookingService = fastapi.Depends(get_booking_service),
+) -> fastapi.Response:
+    status_code, data = await booking_service.close_booking(booking_id=id, payload=payload, current_user=current_user)
+    return fastapi.responses.JSONResponse(status_code=status_code, content=data)
+
+
+@router.post(
+    path="/{id}/reopen",
+    name="bookings:reopen",
+)
+async def reopen_booking(
+    id: int,
+    payload: BookingReopenIn,
+    current_user: Account = fastapi.Depends(require_roles(Role.ADMIN)),
+    booking_service: BookingService = fastapi.Depends(get_booking_service),
+) -> fastapi.Response:
+    status_code, data = await booking_service.reopen_booking(booking_id=id, payload=payload, current_user=current_user)
+    return fastapi.responses.JSONResponse(status_code=status_code, content=data)
+
+
+@router.post(
+    path="/{id}/avans-received",
+    name="bookings:avans-received",
+)
+async def mark_avans_received(
+    id: int,
+    payload: BookingAvansReceivedIn,
+    current_user: Account = fastapi.Depends(require_roles(Role.MANAGER, Role.ARENA_MANAGER, Role.ADMIN)),
+    booking_service: BookingService = fastapi.Depends(get_booking_service),
+) -> fastapi.Response:
+    status_code, data = await booking_service.mark_avans_received(
         booking_id=id, payload=payload, current_user=current_user
     )
     return fastapi.responses.JSONResponse(status_code=status_code, content=data)

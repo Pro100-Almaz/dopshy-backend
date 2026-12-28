@@ -10,7 +10,9 @@ from src.models.db.account import Account
 from src.models.enums.booking import BookingSource, BookingStatus, RepeatMode
 from src.models.enums.role import Role
 from src.models.schemas.booking import (
+    BookingAvansReceivedIn,
     BookingBatchInCreate,
+    BookingCloseIn,
     BookingDetailOut,
     BookingHoldPaymentIn,
     BookingInCreate,
@@ -19,6 +21,7 @@ from src.models.schemas.booking import (
     BookingInUpdate,
     BookingOut,
     BookingRefundIn,
+    BookingReopenIn,
     BookingStatusUpdate,
     BotBookedSlotOut,
     BotBookingRaw,
@@ -246,10 +249,10 @@ class BookingService:
                 status_code=fastapi.status.HTTP_403_FORBIDDEN,
                 detail="Only admins and super-admins can create 24-hour no-payment holds.",
             )
-        if payload.fs_dopsy and not is_staff:
+        if payload.fs_dopsy and (current_user is None or current_user.role not in _FS_DOPSY_ROLE_VALUES):
             raise fastapi.HTTPException(
                 status_code=fastapi.status.HTTP_403_FORBIDDEN,
-                detail="Only staff can create FS Dopsy bookings.",
+                detail="Only admins and arena managers can create FS Dopsy bookings.",
             )
         has_discount = payload.discount_id is not None or any(
             "discount_id" in slot.model_fields_set and slot.discount_id is not None for slot in payload.slots
@@ -530,6 +533,42 @@ class BookingService:
         body["source"] = current_user.email
         return await self._bot_request("POST", f"/api/manager/bookings/{booking_id}/refunds", body)
 
+    async def close_booking(
+        self, booking_id: int, payload: BookingCloseIn, current_user: Account
+    ) -> tuple[int, typing.Any]:
+        """Record what was collected after the game and close the booking (bot-enforced rules)."""
+        body = payload.model_dump(mode="json")
+        return await self._booking_money_action(booking_id, "close", body, current_user)
+
+    async def reopen_booking(
+        self, booking_id: int, payload: BookingReopenIn, current_user: Account
+    ) -> tuple[int, typing.Any]:
+        """Admin undo of a close (the route restricts the role)."""
+        body = payload.model_dump(mode="json", exclude_none=True)
+        return await self._booking_money_action(booking_id, "reopen", body, current_user)
+
+    async def mark_avans_received(
+        self, booking_id: int, payload: BookingAvansReceivedIn, current_user: Account
+    ) -> tuple[int, typing.Any]:
+        """«Аванс алдым». Removing the mark is admin-only."""
+        if not payload.received and current_user.role not in _HOLD_WITHOUT_PAYMENT_ROLE_VALUES:
+            raise fastapi.HTTPException(
+                status_code=fastapi.status.HTTP_403_FORBIDDEN,
+                detail="Only admins and super-admins can remove the avans mark.",
+            )
+        body = payload.model_dump(mode="json", exclude_none=True)
+        return await self._booking_money_action(booking_id, "avans-received", body, current_user)
+
+    async def _booking_money_action(
+        self, booking_id: int, action: str, body: dict[str, typing.Any], current_user: Account
+    ) -> tuple[int, typing.Any]:
+        body["source"] = current_user.email
+        status_code, data = await self._bot_request("POST", f"/api/manager/bookings/{booking_id}/{action}", body)
+        # The re-read row, in the same shape (and nulls) as the booking lists.
+        if isinstance(data, dict) and data.get("ok") and isinstance(data.get("data"), dict):
+            data["data"] = BotBookingRaw.model_validate(data["data"]).model_dump(mode="json")
+        return status_code, data
+
     @staticmethod
     def _require_refund_role(current_user: Account | None) -> None:
         if current_user is None or current_user.role not in _REFUND_ROLE_VALUES:
@@ -629,6 +668,13 @@ _BOOKING_STAFF_ROLE_VALUES = {
 }
 
 _REFUND_ROLE_VALUES = {
+    Role.SUPER_ADMIN.value,
+    Role.ADMIN.value,
+    Role.ARENA_MANAGER.value,
+}
+
+# Owner answer 4: FS Dopsy is the Arena admin's call; plain managers get 403.
+_FS_DOPSY_ROLE_VALUES = {
     Role.SUPER_ADMIN.value,
     Role.ADMIN.value,
     Role.ARENA_MANAGER.value,

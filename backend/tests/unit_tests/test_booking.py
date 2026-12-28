@@ -1,4 +1,6 @@
+import asyncio
 import datetime
+import inspect
 from types import SimpleNamespace
 
 import fastapi
@@ -11,10 +13,13 @@ from src.config.manager import settings
 from src.models.enums.booking import BookingStatus
 from src.models.enums.role import Role
 from src.models.schemas.booking import (
+    BookingAvansReceivedIn,
     BookingBatchInCreate,
+    BookingCloseIn,
     BookingHoldPaymentIn,
     BookingInUpdate,
     BookingRefundIn,
+    BookingReopenIn,
     BookingStatusUpdate,
     BotBookedSlotOut,
     BotBookingRaw,
@@ -577,7 +582,7 @@ def test_refund_schema_rejects_bad_request_key(key) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("user", [STAFF, ADMIN, SUPER_ADMIN])
+@pytest.mark.parametrize("user", [ARENA_MANAGER, ADMIN, SUPER_ADMIN])
 async def test_staff_fs_dopsy_batch_is_forwarded_without_client_or_payment_fields(bot, user) -> None:
     status, _ = await _service().create_bookings_batch(
         _batch_payload(
@@ -597,7 +602,7 @@ async def test_staff_fs_dopsy_batch_is_forwarded_without_client_or_payment_field
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("user", [None, CLIENT])
+@pytest.mark.parametrize("user", [None, CLIENT, STAFF])
 async def test_fs_dopsy_is_staff_only(bot, user) -> None:
     with pytest.raises(fastapi.HTTPException) as exc:
         await _service().create_bookings_batch(_batch_payload(fs_dopsy=True, consent=CONSENT), current_user=user)
@@ -618,3 +623,108 @@ def test_booked_slot_out_carries_fs_dopsy_for_the_week_grid() -> None:
     raw = BotBookingRaw.model_validate({"id": 1, "state": "confirmed", "source": "x", "is_fs_dopsy": True})
     assert BotBookedSlotOut.model_validate(raw.model_dump()).is_fs_dopsy is True
     assert BotBookedSlotOut.model_validate({"id": 2, "state": "confirmed", "source": "x"}).is_fs_dopsy is False
+
+
+# Closing a booking and «Аванс алдым» (proxied to the bot, which enforces the rules)
+
+_ROW = {
+    "id": 7,
+    "state": "confirmed",
+    "source": "x",
+    "closed_at": "2026-12-28T10:00:00+05:00",
+    "closed_by": "m@x.kz",
+    "remaining": "",
+    "close_status": "closed",
+    "needs_close": False,
+    "avans_received": True,
+    "avans_received_at": "",
+    "avans_received_by": "",
+    "end_at": "",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user", [STAFF, ARENA_MANAGER, ADMIN])
+async def test_close_is_forwarded_with_actor_and_row_normalized(bot, user) -> None:
+    bot.body = {"ok": True, "code": "OK", "data": dict(_ROW)}
+    status, data = await _service().close_booking(
+        7, BookingCloseIn(paid_cash=20000, paid_kaspi_qr=0, comment="ok", avans_received=True), current_user=user
+    )
+    assert status == 200 and bot.url == "http://bot:5000/api/manager/bookings/7/close"
+    assert bot.sent == {
+        "paid_cash": "20000",
+        "paid_kaspi_qr": "0",
+        "comment": "ok",
+        "avans_received": True,
+        "source": user.email,
+    }
+    assert data["data"]["remaining"] is None and data["data"]["close_status"] == "closed"
+    assert data["data"]["closed_by"] == "m@x.kz" and data["data"]["avans_received_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_close_error_passes_through(bot) -> None:
+    bot.status = 409
+    bot.body = {"ok": False, "code": "GAME_NOT_STARTED", "message": "Игра ещё не началась."}
+    status, data = await _service().close_booking(7, BookingCloseIn(paid_cash=0, paid_kaspi_qr=0), current_user=STAFF)
+    assert status == 409 and data["code"] == "GAME_NOT_STARTED"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"paid_cash": -1, "paid_kaspi_qr": 0},
+        {"paid_cash": 0},
+        {"paid_cash": 0, "paid_kaspi_qr": 0, "comment": "x" * 501},
+    ],
+)
+def test_close_schema_rejects_bad_input(body) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        BookingCloseIn(**body)
+
+
+@pytest.mark.asyncio
+async def test_reopen_is_forwarded(bot) -> None:
+    bot.body = {"ok": True, "data": {**_ROW, "closed_at": "", "closed_by": ""}}
+    status, data = await _service().reopen_booking(7, BookingReopenIn(reason="ошибка"), current_user=ADMIN)
+    assert status == 200 and bot.url == "http://bot:5000/api/manager/bookings/7/reopen"
+    assert bot.sent == {"reason": "ошибка", "source": ADMIN.email}
+    assert data["data"]["closed_at"] is None
+
+
+def test_reopen_route_is_admin_only() -> None:
+    from src.api.routes.booking import reopen_booking
+
+    dependency = inspect.signature(reopen_booking).parameters["current_user"].default.dependency
+    with pytest.raises(fastapi.HTTPException) as exc:
+        asyncio.run(dependency(current_user=STAFF))
+    assert exc.value.status_code == 403
+    assert asyncio.run(dependency(current_user=ADMIN)) is ADMIN
+
+
+@pytest.mark.asyncio
+async def test_avans_received_is_forwarded(bot) -> None:
+    bot.body = {"ok": True, "data": dict(_ROW)}
+    status, _ = await _service().mark_avans_received(7, BookingAvansReceivedIn(amount=8000), current_user=STAFF)
+    assert status == 200 and bot.url == "http://bot:5000/api/manager/bookings/7/avans-received"
+    assert bot.sent == {"received": True, "amount": "8000", "source": STAFF.email}
+
+
+@pytest.mark.asyncio
+async def test_removing_the_avans_mark_is_admin_only(bot) -> None:
+    with pytest.raises(fastapi.HTTPException) as exc:
+        await _service().mark_avans_received(7, BookingAvansReceivedIn(received=False), current_user=STAFF)
+    assert exc.value.status_code == 403 and bot.sent is None
+    bot.body = {"ok": True, "data": dict(_ROW)}
+    status, _ = await _service().mark_avans_received(7, BookingAvansReceivedIn(received=False), current_user=ADMIN)
+    assert status == 200 and bot.sent == {"received": False, "source": ADMIN.email}
+
+
+def test_bot_booking_raw_carries_close_and_money_fields() -> None:
+    raw = BotBookingRaw.model_validate(
+        {**_ROW, "remaining": "-500", "needs_close": True, "close_status": "not_closed", "closed_at": ""}
+    )
+    assert raw.remaining == -500 and raw.needs_close is True and raw.closed_at is None
+    assert BotBookedSlotOut.model_validate(raw.model_dump()).needs_close is True
+    blank = BotBookingRaw.model_validate({"id": 1, "state": "confirmed", "source": "x", "close_status": ""})
+    assert blank.close_status is None and blank.remaining is None and blank.needs_close is False

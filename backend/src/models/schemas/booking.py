@@ -194,6 +194,31 @@ class BookingRefundIn(pydantic.BaseModel):
     request_key: str | None = pydantic.Field(default=None, min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
 
 
+class BookingCloseIn(pydantic.BaseModel):
+    """Close a booking after the game: what was collected, as ABSOLUTE bucket totals."""
+
+    paid_cash: decimal.Decimal = pydantic.Field(ge=0, le=99_999_999)
+    paid_kaspi_qr: decimal.Decimal = pydantic.Field(ge=0, le=99_999_999)
+    comment: str | None = pydantic.Field(default=None, max_length=500)
+    avans_received: bool = False
+
+
+class BookingReopenIn(pydantic.BaseModel):
+    """Admin undo of a close; money is untouched."""
+
+    reason: str | None = pydantic.Field(default=None, max_length=500)
+
+
+class BookingAvansReceivedIn(pydantic.BaseModel):
+    """«Аванс алдым»: the expected avans arrived outside ApiPay (`received=false` undoes it).
+
+    `amount` overwrites the expected avans; required when none is expected.
+    """
+
+    received: bool = True
+    amount: decimal.Decimal | None = pydantic.Field(default=None, gt=0, le=99_999_999)
+
+
 class BookingOut(pydantic.BaseModel):
     id: int
     field_id: int
@@ -234,6 +259,7 @@ class BotBookedSlotOut(pydantic.BaseModel):
     created_at: datetime.datetime | None = None
     updated_at: datetime.datetime | None = None
     is_fs_dopsy: bool = False
+    needs_close: bool = False
 
     model_config = pydantic.ConfigDict(extra="ignore")
 
@@ -299,6 +325,18 @@ class BotBookingRaw(pydantic.BaseModel):
     # 0 while the avans is only awaited; payment views filter on it.
     is_fs_dopsy: bool = False
     paid_received: decimal.Decimal | None = None
+    # Owner answers 1-2: the avans counts only once received; three sums
+    # (price_total, paid_received, remaining) and the close after the game.
+    avans_received: bool = False
+    avans_received_at: str | None = None  # ISO datetime
+    avans_received_by: str | None = None
+    end_at: str | None = None  # ISO datetime
+    # price_total − paid_received + refunded_total; None for contract / inactive rows.
+    remaining: decimal.Decimal | None = None
+    close_status: str | None = None  # fs_dopsy | contract | closed | not_applicable | not_closed | open
+    needs_close: bool = False  # the game ended and nobody closed it → red «Не закрыта»
+    closed_at: str | None = None  # ISO datetime
+    closed_by: str | None = None  # "system:migration-077" = closed automatically
 
     model_config = pydantic.ConfigDict(extra="ignore")
 
@@ -325,6 +363,13 @@ class BotBookingRaw(pydantic.BaseModel):
         "first_paid_at",
         "refunded_total",
         "paid_received",
+        "avans_received_at",
+        "avans_received_by",
+        "end_at",
+        "remaining",
+        "close_status",
+        "closed_at",
+        "closed_by",
         mode="before",
     )
     @classmethod
